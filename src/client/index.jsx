@@ -1162,6 +1162,29 @@ function OverridesEditor({ rows, disabled, onChange }) {
 }
 
 /** 观测面板：只读路由 + 手动刷新（不轮询：慢变数据只在挂载/点击时拉一次）。 */
+/**
+ * 设置页导航图标：循环箭头 = 重试。
+ * 形状按 16px 优化——单弧 + 箭头的回转箭头，笔画 1.7、圆头，缩小后仍能认出是「重试/重来」，
+ * 与官方导航图标（outline、16px、currentColor）同一套视觉语言。颜色继承导航行，不写死。
+ */
+function RetryNavIcon({ size = 16 }) {
+  // 几何：圆心(12,12) r=8.5，弧从右中(20.5,12)顺时针 339° 收在(19.94,8.95)，
+  // 也就是右上留 21° 缺口；箭头的折角**正好落在弧的终点**（(19.94,8.95)）——
+  // 否则箭头会飘在弧外面，缩小后像两段不相干的线。
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
+      <path
+        d="M20.5 12a8.5 8.5 0 1 1-.56-3.05"
+        stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"
+      />
+      <path
+        d="M19.94 3.4v5.55h-5.55"
+        stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
 const StatsPanel = memo(function StatsPanel({ logPath, live, lang }) {
   // 语言走 prop 而不是内部 detectLang()：memo 只做浅比较，logPath/live 不变就不会重渲染，
   // 面板会停留在切换前的语言。lang 变化即重渲染。
@@ -2028,6 +2051,16 @@ export function apply(ctx) {
       label: () => (STR[detectLang()] || ZH).title,
       inject: () => ({ useScope, scope, hostHome })
     }, RetrySettingsRow), PLUGIN_ID + ': settings section')
+    // 导航图标：id 必须与 section 的 id 一致（内核按 id 匹配，未注册就退回默认字形）。
+    try {
+      ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+        name: 'settings.section.icon',
+        id: 'llm-retry-settings',
+        order: 15,
+      }, RetryNavIcon), PLUGIN_ID + ': settings section icon')
+    } catch (error) {
+      /* 0.1.6 无此槽位：忽略，导航项用默认字形 */
+    }
   }
   // 0.1.6 路径：settingsScope（软注入 ⇒ 服务不存在也不会让 entry 卡 pending）
   ctx.inject(['settingsScope'], (sctx) => {
