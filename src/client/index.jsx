@@ -54,11 +54,11 @@ function bindSnapshotSelector(scope) {
 // 与宿主 src/index.ts 的 DEFAULTS 镜像（客户端拿不到宿主导出，此处手抄，改动需两处同步）
 const DEFAULTS = {
   enabled: false,
-  maxRetries: 2,
+  maxRetries: 5,
   initialDelayMs: 500,
   maxDelayMs: 10000,
   jitterRatio: 0.1,
-  retryableCodes: ['INVALID_REQUEST', 'PI_AI_ERROR'],
+  retryableCodes: ['EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT'],
   autoContinue: false,
   maxContinuations: 2,
   continuationPrompt: '',
@@ -107,6 +107,8 @@ const KNOWN_CODES = [
   { code: 'EMPTY_RESPONSE', cat: 'transient' },
   { code: 'STREAM_CLOSED', cat: 'transient' },
   { code: 'MALFORMED_RESPONSE', cat: 'transient' },
+  // 流式管道 case "done" 抛（dsh-llm-pi-ai:1711）：工具参数 JSON 解析失败；内核标 retryChoice
+  { code: 'INVALID_TOOL_ARGUMENTS', cat: 'transient' },
   { code: 'INVALID_RESPONSE', cat: 'transient' },
   { code: 'PI_AI_ERROR', cat: 'transient' },
   { code: 'PI_AI_NOT_WARMED', cat: 'transient' },
@@ -126,6 +128,9 @@ const KNOWN_CODES = [
   { code: 'UNSUPPORTED_CONTENT', cat: 'content', warn: true },
   { code: 'UNSUPPORTED_REASONING_EFFORT', cat: 'content', warn: true },
   { code: 'FILES_API', cat: 'content', warn: true },
+  // 图片必须卸载后才能继续（dsh-compaction-image-offload 在 request-error 里按它拦下并卸载）；
+  // 重试同一次请求没用，得等压缩插件处理
+  { code: 'IMAGE_OFFLOAD_REQUIRED', cat: 'content', warn: true },
   // 账号版 provider（dsh-llm-deepseek-account）：模型要求更高内核版本 / 内核不支持该模型
   { code: 'CLIENT_UPGRADE_REQUIRED', cat: 'content', warn: true },
   { code: 'MODEL_UNSUPPORTED', cat: 'content', warn: true },
@@ -288,6 +293,7 @@ const ZH = {
     EMPTY_RESPONSE: '流正常结束但零内容块；重试安全',
     STREAM_CLOSED: 'deepseek SSE 流未收到 [DONE] 就断开',
     MALFORMED_RESPONSE: 'SSE 数据帧格式损坏',
+    INVALID_TOOL_ARGUMENTS: '模型输出的工具参数不是合法 JSON；重试可能拿到完好的参数',
     INVALID_RESPONSE: '响应结构不符合预期（偶发可试）',
     PI_AI_ERROR: 'pi-ai 兜底未知错误；STREAM_ERROR 流式失败归此类',
     PI_AI_NOT_WARMED: 'pi-ai 适配器尚未预热完成就被调用（启动竞态）；退避后重试通常能成',
@@ -303,6 +309,7 @@ const ZH = {
     UNSUPPORTED_CONTENT: '该模型不支持此类内容（如图片）',
     UNSUPPORTED_REASONING_EFFORT: '该模型不支持所选推理档位',
     FILES_API: 'deepseek 文件服务 HTTP 失败',
+    IMAGE_OFFLOAD_REQUIRED: '上下文里的图片必须先卸载压缩才能继续；重试同一次请求无效',
     CLIENT_UPGRADE_REQUIRED: '该模型要求更高版本的 DSH；升级内核而非重试',
     MODEL_UNSUPPORTED: '当前 DSH 不支持该模型；换模型而非重试',
     AUTH: '401/403 认证被拒；修密钥而非重试',
@@ -452,6 +459,7 @@ const EN = {
     EMPTY_RESPONSE: 'Stream ended cleanly with zero content blocks; safe to retry',
     STREAM_CLOSED: 'deepseek SSE stream closed before [DONE]',
     MALFORMED_RESPONSE: 'Corrupted SSE frame',
+    INVALID_TOOL_ARGUMENTS: 'The model emitted malformed tool-call arguments (invalid JSON); a retry may yield a clean call',
     INVALID_RESPONSE: 'Response shape did not match expectations (worth a try when rare)',
     PI_AI_ERROR: 'pi-ai catch-all; STREAM_ERROR stream failures land here',
     PI_AI_NOT_WARMED: 'pi-ai adapter called before warm-up (startup race); usually succeeds after backoff',
@@ -467,6 +475,7 @@ const EN = {
     UNSUPPORTED_CONTENT: 'The model does not support this content type (e.g. images)',
     UNSUPPORTED_REASONING_EFFORT: 'The model does not support the selected reasoning effort',
     FILES_API: 'deepseek file service HTTP failure',
+    IMAGE_OFFLOAD_REQUIRED: 'Context images must be offloaded by compaction before the request can proceed; retrying the same call does not help',
     CLIENT_UPGRADE_REQUIRED: 'This model needs a newer DSH; upgrade instead of retrying',
     MODEL_UNSUPPORTED: 'This DSH does not support the model; switch models instead of retrying',
     AUTH: '401/403 rejected; fix the key rather than retry',

@@ -246,6 +246,7 @@ const TRANSIENT_CONTINUE_CODES = new Set([
   'STREAM_CLOSED',
   'MALFORMED_RESPONSE',
   'INVALID_RESPONSE',
+  'INVALID_TOOL_ARGUMENTS',
   'PI_AI_NOT_WARMED',
   'UNKNOWN',
 ])
@@ -272,9 +273,11 @@ const DEFAULT_CONTINUATION_PROMPT =
 const DEFAULT_ERROR_CONTINUATION_PROMPT =
   '上一条回复因请求失败（自动重试已耗尽）而中断。请继续完成用户上一条请求，不要重复已经输出的内容，也不要重新开头。'
 
-/** 默认补充码：400 reasoning_text（INVALID_REQUEST，OpenAI thinking 模式冲突）与
- *  pi-ai 兜底错误（PI_AI_ERROR，覆盖 STREAM_ERROR 等流式失败）。 */
-const DEFAULT_RETRYABLE_CODES = ['INVALID_REQUEST', 'PI_AI_ERROR']
+/** 默认重试码 = 内核自己的默认集（dsh-llm/lib/index.js:356-362 的 DEFAULT_RETRYABLE_CODES）。
+ *  插件一旦启用就会整体替换 payload.retryPolicy，默认值必须与内核一致：
+ *  否则用户开箱启用后拿到的覆盖比内核原生默认还少（旧值只有 INVALID_REQUEST + PI_AI_ERROR，
+ *  其中 INVALID_REQUEST 是确定性错误，内核码表都没给它 retryChoice）。 */
+const DEFAULT_RETRYABLE_CODES = ['EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT']
 
 /** 单条 provider/model 覆盖；数值字段 -1 表示继承全局值（避免 schema 里的可选字段歧义）。 */
 export interface PolicyOverride {
@@ -348,7 +351,9 @@ const normOverrides = (raw: unknown, fallback: PolicyOverride[]): PolicyOverride
 /** 全部默认值——schema default、归一化兜底两处共用的唯一事实源（客户端卡片另有镜像）。 */
 export const DEFAULTS = {
   enabled: false,
-  maxRetries: 2,
+  // 与内核 DEFAULT_MAX_RETRIES 对齐（dsh-llm/lib/index.js:353）：插件启用即整体替换策略，
+  // 默认值低一档会让"打开插件"变成"少重试"。
+  maxRetries: 5,
   initialDelayMs: 500,
   maxDelayMs: 10000,
   jitterRatio: 0.1,
@@ -800,6 +805,7 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
         maxDelayMs: override && override.maxDelayMs >= 0 ? override.maxDelayMs : cfg.maxDelayMs,
         jitterRatio: override && override.jitterRatio >= 0 ? override.jitterRatio : cfg.jitterRatio,
       }
+      if (eff.initialDelayMs > eff.maxDelayMs) eff.initialDelayMs = eff.maxDelayMs
       // —— 尊重上游的 Retry-After 建议（2026-10-17，内核分支逐行读过）——
       // dsh-llm-retry/lib/index.js:168-172：
       //   建议 ≤ maxDelayMs → delayMs = 建议（按建议等）
