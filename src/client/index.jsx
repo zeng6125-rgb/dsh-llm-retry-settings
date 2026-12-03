@@ -1168,19 +1168,18 @@ function OverridesEditor({ rows, disabled, onChange }) {
  * 与官方导航图标（outline、16px、currentColor）同一套视觉语言。颜色继承导航行，不写死。
  */
 function RetryNavIcon({ size = 16 }) {
-  // 几何：圆心(12,12) r=8.5，弧从右中(20.5,12)顺时针 339° 收在(19.94,8.95)，
-  // 也就是右上留 21° 缺口；箭头的折角**正好落在弧的终点**（(19.94,8.95)）——
-  // 否则箭头会飘在弧外面，缩小后像两段不相干的线。
+  // 按内核图标的规格画（dsh-client-ui-primitives：viewBox 16、stroke 1.3、currentColor）：
+  // 24 网格 + 粗笔画 + 圆头在 16px 导航行里和官方图标不是一套语言，会显得廉价。
+  // 形状：环 r=4.8，从 15° 顺时针 250° 停在 -95°（右上留 110° 缺口）；
+  // 箭头是实心三角、折角中线落在弧终点 (7.58 3.22)、指向顺时针切线——
+  // 16px 下描边箭头会糊成一团，实心头才认得出是「重试」。
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
-      <path
-        d="M20.5 12a8.5 8.5 0 1 1-.56-3.05"
-        stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"
-      />
-      <path
-        d="M19.94 3.4v5.55h-5.55"
-        stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"
-      />
+    <svg
+      width={size} height={size} viewBox="0 0 16 16" fill="none"
+      stroke="currentColor" strokeWidth="1.3" aria-hidden="true" focusable="false"
+    >
+      <path vectorEffect="non-scaling-stroke" d="M12.64 9.24A4.8 4.8 0 1 1 7.58 3.22" />
+      <path d="M10.97 2.92L7.76 5.31L7.40 1.13Z" fill="currentColor" stroke="none" />
     </svg>
   )
 }
