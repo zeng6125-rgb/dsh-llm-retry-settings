@@ -242,7 +242,7 @@ const ZH = {
   statsSkipped: '让位用户',
   statsByCode: '按错误码',
   statsByProvider: '按 provider',
-  statsRecent: '最近记录',
+  statsRecent: '最近记录（含历史进程）',
   statsEmpty: '暂无记录',
   statsStale: '宿主半边未重载（内核未重启）：观测路由还没注册，重启后这里就有数据了。',
   statsKindRetry: '重试',
@@ -410,7 +410,7 @@ const EN = {
   statsSkipped: 'Yielded to user',
   statsByCode: 'By error code',
   statsByProvider: 'By provider',
-  statsRecent: 'Recent events',
+  statsRecent: 'Recent events (across processes)',
   statsEmpty: 'No events yet',
   statsStale: 'The host half is not reloaded yet (kernel not restarted): the stats route is not registered. Restart and this panel fills up.',
   statsKindRetry: 'retry',
@@ -1371,21 +1371,31 @@ function RetrySettingsRow({ useScope, scope, hostHome }) {
 
   const save = useCallback(async () => {
     setSaveState('saving')
+    // 差集一次写入。逐字段 await 会变成 N 个串行往返，每个都走一遍 revision 校验 + 落盘 +
+    // 广播；改成一条 mutate 带多个 op：一次往返、一次 revision。
+    const ops = Object.entries(draft)
+      .filter(([k, v]) => !sameJson(current[k], v))
+      .map(([k, v]) => ({ op: 'set', path: [k], value: v }))
     try {
-      for (const [k, v] of Object.entries(draft)) {
-        if (!sameJson(current[k], v)) await scope.set(k, v)
+      if (ops.length > 0) {
+        // 0.1.6 的 settingsScope 未必认同一套 op 形状：没有 mutate 就退回逐字段 set
+        if (typeof scope.mutate === 'function') await scope.mutate(ops)
+        else for (const op of ops) await scope.set(op.path[0], op.value)
       }
     } catch { setSaveState('fail'); return }
-    // 验证写入确实生效（controller 会静默吞失败——这里用快照对账）
+    // 写入成功时响应里的 view 已被 absorb 进快照 ⇒ 先立即对账（正常保存 0 等待）；
+    // 只有快照还没跟上时才进入 200ms 重试。
+    const matches = () => {
+      try { return sameJson(projectValue(scope.getSnapshot().value || {}), draft) } catch { return false }
+    }
+    const done = () => {
+      setSaveState('ok')
+      setTimeout(() => setSaveState((s) => (s === 'ok' ? null : s)), 2500)
+    }
+    if (matches()) { done(); return }
     for (let i = 0; i < 10; i++) {
       await new Promise((r) => setTimeout(r, 200))
-      let latest = null
-      try { latest = projectValue(scope.getSnapshot().value || {}) } catch { latest = null }
-      if (latest && sameJson(latest, draft)) {
-        setSaveState('ok')
-        setTimeout(() => setSaveState((s) => (s === 'ok' ? null : s)), 2500)
-        return
-      }
+      if (matches()) { done(); return }
     }
     setSaveState('fail')
   }, [draft, current, scope])
@@ -1482,7 +1492,11 @@ function RetrySettingsRow({ useScope, scope, hostHome }) {
       const stuck = scrolled > 0 && headTop > cardTop + 0.5
       if (stuck !== (head.dataset.stuck === '1')) head.dataset.stuck = stuck ? '1' : '0'
     }
-    const onScroll = () => {
+    const onScroll = (event) => {
+      // 页内其它区域的滚动（聊天、下拉、错误码列表）与本卡片无关，串进来会白白每帧读两次
+      // rect。scroll 事件的 target 就是滚动元素：不含本卡片就跳过（contains 不触发布局）。
+      const source = event && event.target
+      if (source && source !== document && source !== scroller && !(source.contains && source.contains(card))) return
       // 挂载时还没找到滚动容器（面板尚未可滚 / 宿主换了元素）：第一次滚动时再找一次
       if (!scroller || !scroller.isConnected) apply()
       if (ticking) return

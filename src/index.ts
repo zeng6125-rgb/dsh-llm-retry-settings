@@ -17,7 +17,7 @@
  *    按回合号去重，不会双发。
  * 4. 运行诊断写 ~/.dsh/logs/dsh-llm-retry-settings/host.log（低频事件，见 diag）。
  * 5. 只读观测路由（客户端卡片的观测面板拉取，不轮询不推送）：
- *    GET /dsh-llm-retry-settings/stats  内存计数 + 最近记录 + 当前生效配置 + 会话模型
+ *    GET /dsh-llm-retry-settings/stats  本进程计数 + 跨进程最近记录 + 当前生效配置 + 会话模型
  *    GET /dsh-llm-retry-settings/log?tail=N  host.log 尾部
  *    另外支持 overrides[]（provider/model 通配覆盖）与 continueOnError（瞬时错误也续写）。
  */
@@ -117,6 +117,11 @@ const LOG_DIR = (() => {
 })()
 /** host.log 绝对路径：同时由 settings 的 base 层以只读 logPath 暴露给客户端卡片。 */
 const LOG_FILE = join(LOG_DIR, 'host.log')
+/** 观测事件落盘（JSONL）：重启后「最近记录」仍能看到上一次进程的重试，不只本进程内存。 */
+const EVENTS_FILE = join(LOG_DIR, 'events.jsonl')
+/** 事件文件上限：超过就整文件重写，只留最新一批（观测用途，不追求完整历史）。 */
+const EVENTS_MAX_BYTES = 512 * 1024
+let eventsBytes = -1
 /** 同一模式在这个窗口内重复只记一次（限流风暴里 request-error 会刷屏）。 */
 const DIAG_DEDUPE_MS = 5000
 /** 已知的日志字节数；-1 = 还没 stat 过。 */
@@ -226,6 +231,54 @@ const bump = (bag: Record<string, number>, key: string): void => {
 const pushStat = (entry: StatEntry): void => {
   stats.recent.push(entry)
   while (stats.recent.length > RECENT_MAX) stats.recent.shift()
+  appendEvent(entry)
+}
+
+/** 追加一条观测记录到 events.jsonl；写盘失败不影响功能本体。 */
+const appendEvent = (entry: StatEntry): void => {
+  try {
+    mkdirSync(LOG_DIR, { recursive: true })
+    const line = `${JSON.stringify(entry)}\n`
+    const bytes = Buffer.byteLength(line)
+    if (eventsBytes < 0) {
+      try {
+        eventsBytes = statSync(EVENTS_FILE).size
+      } catch {
+        eventsBytes = 0
+      }
+    }
+    if (eventsBytes > EVENTS_MAX_BYTES) {
+      writeFileSync(EVENTS_FILE, line)
+      eventsBytes = bytes
+      return
+    }
+    appendFileSync(EVENTS_FILE, line)
+    eventsBytes += bytes
+  } catch {
+    /* 观测落盘失败静默 */
+  }
+}
+
+/** 读最近 limit 条观测记录（**跨进程**：含重启前的历史）；文件不可用时退回内存。 */
+function readRecentEvents(limit: number): StatEntry[] {
+  let text = ''
+  try {
+    text = readFileSync(EVENTS_FILE, 'utf8')
+  } catch {
+    return stats.recent.slice(-limit)
+  }
+  const lines = text.split('\n')
+  const out: StatEntry[] = []
+  for (let i = lines.length - 1; i >= 0 && out.length < limit; i -= 1) {
+    const line = lines[i]
+    if (line === '') continue
+    try {
+      out.push(JSON.parse(line))
+    } catch {
+      /* 截断的半行 / 损坏行：跳过 */
+    }
+  }
+  return out.reverse()
 }
 
 /** agent.inbox 是否已有待处理消息（用户自己排队/steer 的输入）。 */
@@ -1199,7 +1252,9 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
                 ...cfg,
                 continuationPrompt: cfg.continuationPrompt.trim() === '' ? '(内置默认)' : '(自定义)',
               },
-              stats,
+              // recent 读 events.jsonl 尾部 ⇒ 跨进程（重启后仍能看到上一次进程的重试）；
+              // 计数（retries/continues/...）仍是本进程的，标签也写明「本进程累计」。
+              stats: { ...stats, recent: readRecentEvents(RECENT_MAX) },
               models: Object.fromEntries(models),
             })
           },
