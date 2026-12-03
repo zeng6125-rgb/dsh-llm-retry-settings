@@ -232,7 +232,7 @@ const ZH = {
   overrideShortMax: '封顶',
   overrideShortJitter: '抖动%',
   // —— 观测面板 ——
-  groupStats: '重试观测（本进程累计）',
+  groupStats: '重试观测（累计 / 本进程）',
   statsRefresh: '↻ 刷新',
   statsLoading: '读取中…',
   statsUnavailable: (msg) => `拿不到宿主数据：${msg}。宿主半边的观测路由需要重启内核后才注册。`,
@@ -243,6 +243,8 @@ const ZH = {
   statsByCode: '按错误码',
   statsByProvider: '按 provider',
   statsRecent: '最近记录（含历史进程）',
+  statsInProcess: (n) => `本进程 ${n}`,
+  statsLifetimeNote: '累计来自 events.jsonl（上限 512KB，超限后最早的记录被清除）',
   statsEmpty: '暂无记录',
   statsStale: '宿主半边未重载（内核未重启）：观测路由还没注册，重启后这里就有数据了。',
   statsKindRetry: '重试',
@@ -400,7 +402,7 @@ const EN = {
   overrideShortInitial: 'initial',
   overrideShortMax: 'cap',
   overrideShortJitter: 'jitter%',
-  groupStats: 'Retry observation (this kernel run)',
+  groupStats: 'Retry activity (lifetime / this process)',
   statsRefresh: '↻ Refresh',
   statsLoading: 'Loading…',
   statsUnavailable: (msg) => `Host data unavailable: ${msg}. The host half registers these routes only after a kernel restart.`,
@@ -411,6 +413,8 @@ const EN = {
   statsByCode: 'By error code',
   statsByProvider: 'By provider',
   statsRecent: 'Recent events (across processes)',
+  statsInProcess: (n) => `this process: ${n}`,
+  statsLifetimeNote: 'Lifetime comes from events.jsonl (512 KB cap; oldest records drop past it)',
   statsEmpty: 'No events yet',
   statsStale: 'The host half is not reloaded yet (kernel not restarted): the stats route is not registered. Restart and this panel fills up.',
   statsKindRetry: 'retry',
@@ -646,6 +650,7 @@ const CSS = [
   '.dlr-statCell{display:flex;flex-direction:column;align-items:center;text-align:center;gap:2px;padding:9px 11px;border-radius:8px;background:var(--dsw-alias-fill-secondary,rgba(0,0,0,.04))}',
   '.dlr-statVal{font-size:19px;line-height:24px;font-weight:600;font-variant-numeric:tabular-nums}',
   '.dlr-statLabel{font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary,#8a8a8a)}',
+  '.dlr-statSub{font-size:10px;line-height:13px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#8a8a8a);opacity:.75}',
   // 计数按语义上色：续写=业务蓝，触顶/让位=提醒色与弱化色
   '.dlr-statCell.isInfo .dlr-statVal{color:var(--dsw-alias-state-business-primary)}',
   '.dlr-statCell.isWarn .dlr-statVal{color:var(--dsw-alias-state-warn,#c78421)}',
@@ -1199,8 +1204,10 @@ const StatsPanel = memo(function StatsPanel({ logPath, live, lang }) {
   }
   const stats = state.data && state.data.stats ? state.data.stats : null
   const kinds = { retry: L.statsKindRetry, continue: L.statsKindContinue, cap: L.statsKindCap, skip: L.statsKindSkip }
-  const codes = stats ? topEntries(stats.byCode, 6) : []
-  const providers = stats ? topEntries(stats.byProvider, 6) : []
+  // 累计（跨进程，来自 events.jsonl）：宿主半边未重载时没有该字段，退回本进程
+  const life = state.data && state.data.lifetime ? state.data.lifetime : null
+  const codes = topEntries(life ? life.byCode : stats ? stats.byCode : {}, 6)
+  const providers = topEntries(life ? life.byProvider : stats ? stats.byProvider : {}, 6)
   const providerNames = stats ? providerLabels(stats.recent) : new Map()
   // 覆盖规则的 model 必须精确匹配：把宿主当前认识的 provider/model 直接列出来照抄
   const liveModels = (() => {
@@ -1215,8 +1222,10 @@ const StatsPanel = memo(function StatsPanel({ logPath, live, lang }) {
     return [...seen]
   })()
   // 一条事件都没有时不铺两列空表和空记录区，整个面板收成 4 个计数 + 一行提示
-  const idle = !!stats && stats.recent.length === 0 && stats.retries === 0 && stats.continues === 0
-    && stats.capped === 0 && stats.skipped === 0
+  const total = life
+    ? life.retries + life.continues + life.capped + life.skipped
+    : stats ? stats.retries + stats.continues + stats.capped + stats.skipped : 0
+  const idle = !!stats && stats.recent.length === 0 && total === 0
   // 占比条：以本列最大值为满格；极小值也留 3% 宽度，避免「有 1 次却看不见条」
   const maxCode = codes.length > 0 ? codes[0][1] : 0
   const maxProvider = providers.length > 0 ? providers[0][1] : 0
@@ -1234,12 +1243,29 @@ const StatsPanel = memo(function StatsPanel({ logPath, live, lang }) {
       {state.status === 'error' && <span className="dlr-fail">{L.statsUnavailable(state.error)}</span>}
       {stats && (
         <div className="dlr-statsGrid">
-          <div className="dlr-statCell"><span className="dlr-statVal">{stats.retries}</span><span className="dlr-statLabel">{L.statsRetries}</span></div>
-          <div className="dlr-statCell isInfo"><span className="dlr-statVal">{stats.continues}</span><span className="dlr-statLabel">{L.statsContinues}</span></div>
-          <div className="dlr-statCell isWarn"><span className="dlr-statVal">{stats.capped}</span><span className="dlr-statLabel">{L.statsCapped}</span></div>
-          <div className="dlr-statCell isMuted"><span className="dlr-statVal">{stats.skipped}</span><span className="dlr-statLabel">{L.statsSkipped}</span></div>
+          <div className="dlr-statCell">
+            <span className="dlr-statVal">{life ? life.retries : stats.retries}</span>
+            <span className="dlr-statLabel">{L.statsRetries}</span>
+            {life && <span className="dlr-statSub">{L.statsInProcess(stats.retries)}</span>}
+          </div>
+          <div className="dlr-statCell isInfo">
+            <span className="dlr-statVal">{life ? life.continues : stats.continues}</span>
+            <span className="dlr-statLabel">{L.statsContinues}</span>
+            {life && <span className="dlr-statSub">{L.statsInProcess(stats.continues)}</span>}
+          </div>
+          <div className="dlr-statCell isWarn">
+            <span className="dlr-statVal">{life ? life.capped : stats.capped}</span>
+            <span className="dlr-statLabel">{L.statsCapped}</span>
+            {life && <span className="dlr-statSub">{L.statsInProcess(stats.capped)}</span>}
+          </div>
+          <div className="dlr-statCell isMuted">
+            <span className="dlr-statVal">{life ? life.skipped : stats.skipped}</span>
+            <span className="dlr-statLabel">{L.statsSkipped}</span>
+            {life && <span className="dlr-statSub">{L.statsInProcess(stats.skipped)}</span>}
+          </div>
         </div>
       )}
+      {stats && <span className="dlr-note">{L.statsLifetimeNote}</span>}
       {liveModels.length > 0 && (
         <div className="dlr-modelBox">
           <span className="dlr-note">{L.statsModels}</span>

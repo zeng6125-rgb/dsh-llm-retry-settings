@@ -259,6 +259,72 @@ const appendEvent = (entry: StatEntry): void => {
   }
 }
 
+/** 跨进程累计（口径 = events.jsonl 保留范围内，文件有 512KB 上限）。 */
+interface Lifetime {
+  retries: number
+  continues: number
+  capped: number
+  skipped: number
+  byCode: Record<string, number>
+  byProvider: Record<string, number>
+  /** 保留范围内最早一条的时间（ms）；0 = 没有记录。 */
+  since: number
+  events: number
+}
+
+const emptyLifetime = (): Lifetime => ({
+  retries: 0,
+  continues: 0,
+  capped: 0,
+  skipped: 0,
+  byCode: Object.create(null) as Record<string, number>,
+  byProvider: Object.create(null) as Record<string, number>,
+  since: 0,
+  events: 0,
+})
+
+/** 按文件 size+mtime 缓存：面板点刷新不会重复解析同一个文件。 */
+let lifetimeCache: { key: string; value: Lifetime } | null = null
+
+/** 汇总 events.jsonl 的累计值。计数口径与内存版一致：byCode/byProvider 只统计重试条目。 */
+function readLifetime(): Lifetime {
+  let key = ''
+  try {
+    const s = statSync(EVENTS_FILE)
+    key = `${s.size}:${s.mtimeMs}`
+  } catch {
+    return emptyLifetime()
+  }
+  if (lifetimeCache !== null && lifetimeCache.key === key) return lifetimeCache.value
+  let text = ''
+  try {
+    text = readFileSync(EVENTS_FILE, 'utf8')
+  } catch {
+    return emptyLifetime()
+  }
+  const value = emptyLifetime()
+  for (const line of text.split('\n')) {
+    if (line === '') continue
+    let entry: StatEntry
+    try {
+      entry = JSON.parse(line) as StatEntry
+    } catch {
+      continue // 截断的半行 / 损坏行
+    }
+    value.events += 1
+    if (typeof entry.t === 'number' && (value.since === 0 || entry.t < value.since)) value.since = entry.t
+    if (entry.kind === 'retry') {
+      value.retries += 1
+      if (entry.code) bump(value.byCode, entry.code)
+      if (entry.provider) bump(value.byProvider, entry.provider)
+    } else if (entry.kind === 'continue') value.continues += 1
+    else if (entry.kind === 'cap') value.capped += 1
+    else if (entry.kind === 'skip') value.skipped += 1
+  }
+  lifetimeCache = { key, value }
+  return value
+}
+
 /** 读最近 limit 条观测记录（**跨进程**：含重启前的历史）；文件不可用时退回内存。 */
 function readRecentEvents(limit: number): StatEntry[] {
   let text = ''
@@ -1253,8 +1319,9 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
                 continuationPrompt: cfg.continuationPrompt.trim() === '' ? '(内置默认)' : '(自定义)',
               },
               // recent 读 events.jsonl 尾部 ⇒ 跨进程（重启后仍能看到上一次进程的重试）；
-              // 计数（retries/continues/...）仍是本进程的，标签也写明「本进程累计」。
+              // lifetime 是同一文件的累计（面板主数字）；stats 保留本进程计数（小字对照）。
               stats: { ...stats, recent: readRecentEvents(RECENT_MAX) },
+              lifetime: readLifetime(),
               models: Object.fromEntries(models),
             })
           },
