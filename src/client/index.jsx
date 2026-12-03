@@ -1168,18 +1168,19 @@ function OverridesEditor({ rows, disabled, onChange }) {
  * 与官方导航图标（outline、16px、currentColor）同一套视觉语言。颜色继承导航行，不写死。
  */
 function RetryNavIcon({ size = 16 }) {
-  // 按内核图标的规格画（dsh-client-ui-primitives：viewBox 16、stroke 1.3、currentColor）：
-  // 24 网格 + 粗笔画 + 圆头在 16px 导航行里和官方图标不是一套语言，会显得廉价。
-  // 形状：环 r=4.8，从 15° 顺时针 250° 停在 -95°（右上留 110° 缺口）；
-  // 箭头是实心三角、折角中线落在弧终点 (7.58 3.22)、指向顺时针切线——
-  // 16px 下描边箭头会糊成一团，实心头才认得出是「重试」。
+  // 概念：环 + 中心点 —— 「请求核心被重新发起」。环开口 + 实心箭头表示「再走一圈」，
+  // 中心点落的是被重试的那个请求本身；比纯回转箭头更能说明这插件在干什么。
+  // 规格对齐内核图标（dsh-client-ui-primitives：viewBox 16、ICON_MEDIUM_STROKE=1.3、currentColor）。
+  // 16px 下只有实心形状撑得住：环 r=5.2 顺时针 265°、箭头是实心三角（中线落在弧终点 9.78 3.11）、
+  // 中心点 r=1.45——描边箭头和更小的点在这个尺寸都会糊掉。
   return (
     <svg
       width={size} height={size} viewBox="0 0 16 16" fill="none"
       stroke="currentColor" strokeWidth="1.3" aria-hidden="true" focusable="false"
     >
-      <path vectorEffect="non-scaling-stroke" d="M12.64 9.24A4.8 4.8 0 1 1 7.58 3.22" />
-      <path d="M10.97 2.92L7.76 5.31L7.40 1.13Z" fill="currentColor" stroke="none" />
+      <path vectorEffect="non-scaling-stroke" d="M12.71 10.20A5.2 5.2 0 1 1 9.78 3.11" />
+      <path d="M12.13 3.97L9.23 4.62L10.33 1.61Z" fill="currentColor" stroke="none" />
+      <circle cx="8" cy="8" r="1.45" fill="currentColor" stroke="none" />
     </svg>
   )
 }
