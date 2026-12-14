@@ -974,7 +974,11 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
         const cap = Math.max(1000, cfg.maxProviderRetryAfterMs)
         const used = Math.min(hint, cap)
         // 无论是否截断都回写：来自错误文本的建议原本不在 failure 上，内核读不到。
-        if (payload?.failure) payload.failure.providerRetryAfterMs = used
+        // failure 是 Object.freeze 的（dsh-llm adapter-failure.ts），直接赋值会抛
+        // 「Cannot add property providerRetryAfterMs」；替换 payload.failure 为新对象。
+        if (payload?.failure) {
+          payload.failure = { ...payload.failure, providerRetryAfterMs: used }
+        }
         eff.maxDelayMs = Math.max(eff.maxDelayMs, used)
         retryAfterUsed = used
         diag(
