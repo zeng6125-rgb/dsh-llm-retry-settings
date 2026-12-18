@@ -492,6 +492,29 @@ export const DEFAULTS = {
   logPath: LOG_FILE,
 } as const
 
+/**
+ * 从错误文本兜底提取 Retry-After 建议。
+ *
+ * 适配器只在 HTTP 错误响应头里读 retry-after / retry-after-ms；上游把 502 之类
+ * 的过载错误塞进 SSE error 事件的 JSON body（`error.headers`）时，适配器拿不到，
+ * 退化成 PI_AI_ERROR 且没有 providerRetryAfterMs。这里直接扫错误文本补齐。
+ */
+export function parseRetryAfterFromMessage(message: string): number | undefined {
+  const ms = /\\?"retry-after-ms\\?"\s*:\s*\\?"?([0-9]+(?:\.[0-9]+)?)/i.exec(message)
+  if (ms) {
+    const value = Number(ms[1])
+    if (Number.isFinite(value) && value > 0) return Math.ceil(value)
+  }
+  const ra = /\\?"retry-after\\?"\s*:\s*(?:\\?"([^"\\]+)\\?"|([0-9]+(?:\.[0-9]+)?))/i.exec(message)
+  if (ra) {
+    const raw = (ra[1] ?? ra[2] ?? '').trim()
+    const seconds = Number(raw)
+    const delay = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(raw) - Date.now()
+    if (Number.isFinite(delay) && delay > 0) return Math.ceil(delay)
+  }
+  return undefined
+}
+
 export interface Config {
   enabled: boolean
   maxRetries: number
@@ -900,7 +923,7 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
       payload: {
         retryPolicy?: any
         code?: string
-        failure?: { code?: string; providerRetryAfterMs?: number }
+        failure?: { code?: string; message?: string; providerRetryAfterMs?: number }
         provider?: string
         turn?: number
         agent?: any
@@ -932,17 +955,34 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
       // 所以这里做两件事：① 把 maxDelayMs 抬到装得下建议；② 建议超过用户上限时，把
       // failure.providerRetryAfterMs 改写为上限 —— 官方监听器随后读到的是改写后的值，
       // 于是落回「按建议等」分支，等到的是上限而不是放弃。
-      const hintRaw = payload?.failure?.providerRetryAfterMs
+      // 优先用适配器从 HTTP 响应头拿到的值；拿不到时再从错误文本里兜底解析
+      // （SSE error 事件 body 的 error.headers 里带着 retry-after / retry-after-ms）。
+      let hintRaw = payload?.failure?.providerRetryAfterMs
+      let hintSource = 'header'
+      if (!(typeof hintRaw === 'number' && Number.isFinite(hintRaw) && hintRaw > 0)) {
+        const fromBody = typeof payload?.failure?.message === 'string'
+          ? parseRetryAfterFromMessage(payload.failure.message)
+          : undefined
+        if (fromBody !== undefined) {
+          hintRaw = fromBody
+          hintSource = 'body'
+        }
+      }
       const hint = typeof hintRaw === 'number' && Number.isFinite(hintRaw) && hintRaw > 0 ? Math.floor(hintRaw) : 0
       let retryAfterUsed = 0
       if (cfg.enabled && hint > 0 && cfg.honorProviderRetryAfter) {
         const cap = Math.max(1000, cfg.maxProviderRetryAfterMs)
         const used = Math.min(hint, cap)
-        if (used < hint && payload?.failure) payload.failure.providerRetryAfterMs = used
+        // 无论是否截断都回写：来自错误文本的建议原本不在 failure 上，内核读不到。
+        // failure 是 Object.freeze 的（dsh-llm adapter-failure.ts），直接赋值会抛
+        // 「Cannot add property providerRetryAfterMs」；替换 payload.failure 为新对象。
+        if (payload?.failure) {
+          payload.failure = { ...payload.failure, providerRetryAfterMs: used }
+        }
         eff.maxDelayMs = Math.max(eff.maxDelayMs, used)
         retryAfterUsed = used
         diag(
-          `provider retry-after: 上游建议 ${hint}ms → 采用 ${used}ms` +
+          `provider retry-after: 上游建议 ${hint}ms（${hintSource}）→ 采用 ${used}ms` +
             `（maxDelayMs 抬到 ${eff.maxDelayMs}ms${used < hint ? '，建议已按上限截断' : ''}）`,
         )
       }
@@ -951,7 +991,7 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
           ` model=${model || '(n/a)'}${override ? ` override=${override.provider}/${override.model}` : ''}` +
           // 上游有没有给 Retry-After 建议：这一项以前没记，导致「到底谁会说这句话」只能靠猜
           // （2026-10-17 补上；无论开关是否开启都记，用作触发频率的实证）。
-          `${hint > 0 ? ` retryAfter=${hint}ms` : ''}`,
+          `${hint > 0 ? ` retryAfter=${hint}ms(${hintSource})` : ''}`,
       )
       if (cfg.enabled) {
         stats.retries += 1
