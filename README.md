@@ -7,7 +7,8 @@ A settings card for the DSH LLM auto-retry engine (`@deepseek-ai/dsh-llm-retry`)
 ## Features
 
 - **Includes the settings UI** (client bundle `lib/client.js`): a card in **Settings → General** — no separate UI package needed.
-- Overrides `maxRetries`, `initialDelayMs`, `maxDelayMs`, and `jitterRatio` on the `agent/request-error` retry policy.
+- Set the retry limit, initial delay, maximum delay and jitter ratio.
+- **Changed in 0.1.22** — Changing `Retry-After` hints no longer resets the normal retry limit for a provider within a step. Statistics count only retries that start. Auto-continue rechecks settings before sending. The two-column settings page plots the first 12 delays and estimates total wait time across all retries.
 - **Fixed in 0.1.21** — adapts to the kernel 0.4.1 retry hook rename (`agent/request-error` → `agent/request-finish`, payload is now `{config, reason}`): the retry policy configured here applies again instead of silently falling back to the kernel default of 5 retries.
 - **Changed in 0.1.20** — defaults now mirror the kernel 0.2.3 retry policy (rate limit / server / timeout / transport / empty response / tool arguments, 5 retries, two more error codes); saving writes once in a batch and confirms immediately; retry history persists across kernel restarts (`events.jsonl`, lifetime totals with per-process detail); the settings nav entry has its own mark.
 - **New in 0.1.19** — fixes content leaking above the sticky header: detection now compares the header against the card top, and the cover band is drawn by a pseudo-element. The criterion no longer depends on the host scroll container's padding or nesting depth.
@@ -45,12 +46,12 @@ Prerequisite: a DSH Desktop profile (the web profile lives at `~/.dsh/profiles/w
 ### Option A — GitHub Release package (recommended)
 
 ```bash
-# 1. download the packaged plugin tgz from the v0.1.21 release
-gh release download v0.1.21 -R zeng6125-rgb/dsh-llm-retry-settings
+# 1. download the packaged plugin tgz from the v0.1.22 release
+gh release download v0.1.22 -R zeng6125-rgb/dsh-llm-retry-settings
 
 # 2. unpack it into the profile's node_modules
 mkdir -p ~/.dsh/profiles/web/node_modules
-tar -xzf dsh-llm-retry-settings-0.1.21.tgz -C ~/.dsh/profiles/web/node_modules/
+tar -xzf dsh-llm-retry-settings-0.1.22.tgz -C ~/.dsh/profiles/web/node_modules/
 mv ~/.dsh/profiles/web/node_modules/package \
    ~/.dsh/profiles/web/node_modules/dsh-llm-retry-settings
 
@@ -68,7 +69,7 @@ The `dsh plugin` command forwards its arguments to `pnpm` in the profile directo
 dsh plugin --profile web add github:zeng6125-rgb/dsh-llm-retry-settings
 
 # or from the release tarball URL
-dsh plugin --profile web add https://github.com/zeng6125-rgb/dsh-llm-retry-settings/releases/download/v0.1.21/dsh-llm-retry-settings-0.1.21.tgz
+dsh plugin --profile web add https://github.com/zeng6125-rgb/dsh-llm-retry-settings/releases/download/v0.1.22/dsh-llm-retry-settings-0.1.22.tgz
 ```
 
 Then enable the plugin in the profile: add `"dsh-llm-retry-settings"` to `dsh.profile.bundles` (or use the Desktop plugin-inventory UI) and restart DSH.
@@ -94,10 +95,10 @@ dsh plugin --profile web link "$PWD"
 ## Usage
 
 1. Open DSH **Settings → General**.
-2. Find the **LLM 自动重试** card.
-3. Toggle **开启覆盖** (`enabled`) to apply the override.
-4. Set `maxRetries` / `initialDelayMs` / `maxDelayMs` / `jitterRatio`, pick extra **retryable codes** (chips) — or type a code the list does not know into the `自定义` group — and click **保存**.
-5. Optionally toggle **输出截断自动续写** (`autoContinue`) and set its `maxContinuations` cap — independent of the retry override above. The line it sends can be rewritten in **续写提示词**; leave it empty for the built-in wording.
+2. Find the **LLM auto-retry** card.
+3. Turn on the switch next to the title (`enabled`).
+4. Set the retry limit, delays and jitter. Select or add codes under **Retry codes**, then click **Save**.
+5. Optionally turn on **Auto-continue** (`autoContinue`) and set the continuation limit and prompt. Leave the prompt blank to use the default.
 
 Changes are written to the `dsh-llm-retry` settings namespace and picked up live by the retry engine.
 
@@ -123,24 +124,26 @@ Read the last lines:
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `false` | Enable the retry-policy override. |
-| `maxRetries` | integer (≥ 0) | `2` | Maximum retry count (`0` = do not retry). |
+| `maxRetries` | integer (≥ 0) | `5` | Maximum normal retries per provider per step (`0` disables retries). |
 | `initialDelayMs` | integer (≥ 1) | `500` | Initial backoff before the first retry (ms). |
 | `maxDelayMs` | integer (≥ 1) | `10000` | Upper bound for backoff (ms). |
 | `jitterRatio` | number (0–1) | `0.1` | Random jitter applied to backoff (0 = none). |
-| `retryableCodes` | string[] | `["INVALID_REQUEST", "PI_AI_ERROR"]` | Extra failure codes treated as retryable, **merged** into each provider's own list. |
+| `retryableCodes` | string[] | `["EMPTY_RESPONSE", "INVALID_TOOL_ARGUMENTS", "RATE_LIMIT", "SERVER", "TIMEOUT", "TRANSPORT"]` | Extra retryable codes merged with the provider’s list. |
 | `autoContinue` | boolean | `false` | When a turn ends truncated by the output-token ceiling, queue one follow-up "continue" turn automatically. |
 | `maxContinuations` | integer (≥ 0) | `2` | Cap on consecutive auto-continuations per truncation (`0` = never continue). |
 | `continuationPrompt` | string | `""` | The line sent to the model after a truncation; empty (or whitespace-only) falls back to the built-in wording. |
 | `continueOnError` | boolean | `false` | Also continue once when a turn ends in a transient error after the retries are exhausted (timeout / transport / server / stream break / empty response). Deterministic failures are never continued. |
+| `honorProviderRetryAfter` | boolean | `true` | Follow the provider’s Retry-After hint. |
+| `maxProviderRetryAfterMs` | integer (≥ 1000) | `60000` | Cap the provider’s requested delay in milliseconds. |
 | `overrides` | array | `[]` | Per provider/model policy. Each row: `{ provider, model, maxRetries, initialDelayMs, maxDelayMs, jitterRatio }`; `*` or empty matches anything, and a numeric `-1` inherits the global value. First matching row wins. |
 | `logPath` | string | (host-injected) | **Read-only.** Absolute path of the host log, injected by the host half for the card's "Open log" button. Not persisted. |
 
 ## How it works
 
-The host half registers the `dsh-llm-retry` settings namespace (schema validation + persistence + live sync) and **prepends** an `agent/request-error` listener that rewrites `retryPolicy` before the official `@deepseek-ai/dsh-llm-retry` recover runs:
+The plugin registers the `dsh-llm-retry` settings namespace and updates `retryPolicy` on `agent/request-finish` (`agent/request-error` on older kernels) before the official retry handler runs.
 
 ```text
-agent/request-error  →  [this plugin: override count/backoff]  →  dsh-llm-retry recover
+agent/request-finish  →  [this plugin: override count/backoff]  →  dsh-llm-retry recover
 ```
 
 The auto-continue half listens to the session log instead, because a truncated reply is a *successful* request:

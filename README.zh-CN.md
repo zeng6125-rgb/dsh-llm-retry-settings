@@ -7,7 +7,8 @@ DSH「LLM 自动重试」设置卡片：在 **设置 → General** 里调整自�
 ## 功能
 
 - **自带设置 UI**（客户端 bundle `lib/client.js`）：一张位于 **设置 → General** 的卡片，无需另外装 UI 包。
-- 覆盖 `agent/request-error` 重试策略中的 `maxRetries`、`initialDelayMs`、`maxDelayMs`、`jitterRatio`。
+- 可设置最大重试次数、首次重试间隔、最大重试间隔和随机浮动比例。
+- **0.1.22 更新** 同一步内，服务商改变 `Retry-After` 建议也不会重置普通重试次数。统计只计已开始的重试。自动续写发送前会复核最新设置。双列设置页用折线预览前 12 次重试，累计等待时间按全部次数计算。
 - **0.1.21 修复** 适配内核 0.4.1 重试钩子改名（`agent/request-error` → `agent/request-finish`，payload 改为 `{config, reason}`）：设置里配的重试策略重新生效，不再静默回落到内核默认的 5 次。
 - **0.1.20 变更** 默认重试策略与内核 0.2.3 对齐（限流/服务端/超时/传输/空响应/工具参数，重试次数默认 5，错误码表补 2 个）；保存改为一次批量写入并立即生效；重试记录跨进程保留（`events.jsonl`，面板主数字为累计、小字为本进程）；设置页导航项使用专属图标。
 - **0.1.19 修复** 顶栏吸顶时顶部的内容穿透：判据改为「顶栏比卡片顶部更靠下即视为吸住」，补背景带改用伪元素向上铺满；新判据不再依赖宿主滚动容器的内边距与层级。
@@ -45,12 +46,12 @@ DSH「LLM 自动重试」设置卡片：在 **设置 → General** 里调整自�
 ### 方式 A —— GitHub Release 安装包（推荐）
 
 ```bash
-# 1. 从 v0.1.21 release 下载打包好的插件 tgz
-gh release download v0.1.21 -R zeng6125-rgb/dsh-llm-retry-settings
+# 1. 从 v0.1.22 release 下载打包好的插件 tgz
+gh release download v0.1.22 -R zeng6125-rgb/dsh-llm-retry-settings
 
 # 2. 解压进 profile 的 node_modules
 mkdir -p ~/.dsh/profiles/web/node_modules
-tar -xzf dsh-llm-retry-settings-0.1.21.tgz -C ~/.dsh/profiles/web/node_modules/
+tar -xzf dsh-llm-retry-settings-0.1.22.tgz -C ~/.dsh/profiles/web/node_modules/
 mv ~/.dsh/profiles/web/node_modules/package \
    ~/.dsh/profiles/web/node_modules/dsh-llm-retry-settings
 
@@ -67,7 +68,7 @@ mv ~/.dsh/profiles/web/node_modules/package \
 dsh plugin --profile web add github:zeng6125-rgb/dsh-llm-retry-settings
 
 # 或从 release tarball 地址安装
-dsh plugin --profile web add https://github.com/zeng6125-rgb/dsh-llm-retry-settings/releases/download/v0.1.21/dsh-llm-retry-settings-0.1.21.tgz
+dsh plugin --profile web add https://github.com/zeng6125-rgb/dsh-llm-retry-settings/releases/download/v0.1.22/dsh-llm-retry-settings-0.1.22.tgz
 ```
 
 装完还需要在 profile 里启用：把 `"dsh-llm-retry-settings"` 加进 `dsh.profile.bundles`（或使用 Desktop 的插件管理 UI），然后重启 DSH。
@@ -94,9 +95,9 @@ dsh plugin --profile web link "$PWD"
 
 1. 打开 DSH **设置 → General**。
 2. 找到 **LLM 自动重试** 卡片。
-3. 打开 **开启覆盖**（`enabled`）。
-4. 设置 `maxRetries` / `initialDelayMs` / `maxDelayMs` / `jitterRatio`，按需点选 **可重试错误码** chip；清单里没有的码可以在 `自定义` 分组里输入后点**添加**，最后点 **保存**。
-5. 需要的话打开**输出截断自动续写**（`autoContinue`）并设置 `maxContinuations` 上限——它与上面的重试覆盖互不影响。续写要发的那句话可以在**续写提示词**里改，留空即用内置文案。
+3. 打开标题右侧的开关（`enabled`）。
+4. 调整重试次数、间隔和浮动比例，在**重试错误码**下勾选或添加错误码，点**保存**。
+5. 按需打开**自动续写**（`autoContinue`），设置连续续写次数上限和提示词。留空使用内置提示词。
 
 改动会写入 `dsh-llm-retry` 设置命名空间，重试引擎实时生效。
 
@@ -121,24 +122,26 @@ dsh plugin --profile web link "$PWD"
 | 键 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `enabled` | boolean | `false` | 是否开启重试策略覆盖。 |
-| `maxRetries` | integer（≥ 0） | `2` | 最大重试次数（`0` = 不重试）。 |
+| `maxRetries` | integer（≥ 0） | `5` | 同一步内每个服务商的普通重试次数上限（`0` = 不重试）。 |
 | `initialDelayMs` | integer（≥ 1） | `500` | 首次重试前的初始退避（毫秒）。 |
 | `maxDelayMs` | integer（≥ 1） | `10000` | 退避时间上限（毫秒）。 |
 | `jitterRatio` | number（0–1） | `0.1` | 退避抖动比例（0 = 无抖动）。 |
-| `retryableCodes` | string[] | `["INVALID_REQUEST", "PI_AI_ERROR"]` | 额外视为可重试的错误码，与各 provider 自带列表合并。 |
+| `retryableCodes` | string[] | `["EMPTY_RESPONSE", "INVALID_TOOL_ARGUMENTS", "RATE_LIMIT", "SERVER", "TIMEOUT", "TRANSPORT"]` | 额外重试的错误码，与服务商自带列表合并。 |
 | `autoContinue` | boolean | `false` | 回合因输出 token 上限被截断时，自动补一轮「继续」。 |
 | `maxContinuations` | integer（≥ 0） | `2` | 同一次截断后连续续写的上限（`0` = 永不续写）。 |
 | `continuationPrompt` | string | `""` | 截断后自动发给模型的那句话；留空（或只有空白）使用内置文案。 |
 | `continueOnError` | boolean | `false` | 重试次数用尽后，若结束原因是瞬时错误（超时 / 传输 / 服务端 / 流中断 / 空响应），也补一轮续写；确定性错误不补。 |
+| `honorProviderRetryAfter` | boolean | `true` | 优先使用服务商建议的等待时间。 |
+| `maxProviderRetryAfterMs` | integer（≥ 1000） | `60000` | 服务商建议的等待时间上限（毫秒）。 |
 | `overrides` | array | `[]` | 按 provider / model 的策略。每行 `{ provider, model, maxRetries, initialDelayMs, maxDelayMs, jitterRatio }`；`*` 或留空 = 任意，数值 `-1` = 继承全局值。按顺序取第一条命中。 |
 | `logPath` | string | （宿主注入） | **只读。** 宿主日志绝对路径，由宿主半边注入给卡片的「打开日志」按钮，不写回设置文件。 |
 
 ## 工作原理
 
-宿主半边注册 `dsh-llm-retry` 设置命名空间（schema 校验 + 持久化 + live 同步），并在 `agent/request-error` 监听链最前端 **prepend** 改写 `retryPolicy`，官方 `@deepseek-ai/dsh-llm-retry` 的 recover 直接消费覆盖后的策略：
+插件注册 `dsh-llm-retry` 设置命名空间，在 `agent/request-finish`（旧内核为 `agent/request-error`）中改写 `retryPolicy`。官方重试模块随后读取该策略。
 
 ```text
-agent/request-error  →  [本插件：覆盖次数/退避]  →  dsh-llm-retry recover
+agent/request-finish  →  [本插件：覆盖次数/退避]  →  dsh-llm-retry recover
 ```
 
 自动续写那一半走的是会话事件流，因为被截断的回复本质上是一次**成功**的请求：
