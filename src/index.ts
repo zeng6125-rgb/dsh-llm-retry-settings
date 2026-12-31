@@ -23,7 +23,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -154,43 +154,38 @@ function ensureLogDir(): void {
   logDirReady = true
 }
 
-/**
- * 从文件尾部读最近 maxLines 行（不整文件读）。
- * host.log 最多 256KB、events.jsonl 最多 512KB：只看尾部时省掉全量读 + split。
- * 返回 undefined 表示文件读不了（调用方走兜底）。
- */
-function readTailLines(file: string, maxLines: number): string[] | undefined {
-  let fd: number
+/** 从末尾按字节找够非空行，再一次性解码，避免重复拼接和解码跨块的中文。 */
+function readLogTail(maxLines: number): string[] {
+  let fd: number | undefined
   try {
-    fd = openSync(file, 'r')
-  } catch {
-    return undefined
-  }
-  try {
-    const size = statSync(file).size
-    if (size === 0) return []
-    const chunkSize = 8192
-    let pos = size
-    let buf: Buffer = Buffer.alloc(0)
-    let lines: string[] = []
-    let partial = false
-    while (pos > 0) {
-      const len = Math.min(chunkSize, pos)
+    fd = openSync(LOG_FILE, 'r')
+    let pos = fstatSync(fd).size
+    const chunks: Buffer[] = []
+    let inLine = false
+    let lines = 0
+    while (pos > 0 && lines < maxLines) {
+      const len = Math.min(8192, pos)
       pos -= len
       const chunk = Buffer.allocUnsafe(len)
-      readSync(fd, chunk, 0, len, pos)
-      buf = Buffer.concat([chunk, buf])
-      lines = buf.toString('utf8').split('\n')
-      partial = pos > 0
-      if (lines.length > maxLines + 1) break
+      const read = readSync(fd, chunk, 0, len, pos)
+      let start = 0
+      for (let i = read - 1; i >= 0; i -= 1) {
+        if (chunk[i] === 10 && inLine) {
+          lines += 1
+          if (lines === maxLines) {
+            start = i + 1
+            break
+          }
+        }
+        inLine = chunk[i] !== 10
+      }
+      chunks.push(chunk.subarray(start, read))
     }
-    if (partial) lines = lines.slice(1) // 首行可能从半个字符开始，丢掉
-    const out = lines.filter((l) => l !== '')
-    return out.length > maxLines ? out.slice(-maxLines) : out
+    return Buffer.concat(chunks.reverse()).toString('utf8').split('\n').filter(Boolean)
   } catch {
-    return undefined
+    return []
   } finally {
-    try { closeSync(fd) } catch { /* 已关 */ }
+    if (fd !== undefined) closeSync(fd)
   }
 }
 
@@ -251,7 +246,7 @@ const STATE_MAX = 200
 interface StatEntry {
   /** 事件时刻（ms）。 */
   t: number
-  /** retry=请求失败被重试链路接管；continue=自动续写已投递；cap=续写触顶；skip=因 inbox 忙跳过。 */
+  /** retry=内核已开始重试；continue=自动续写已投递；cap=续写触顶；skip=因 inbox 忙跳过。 */
   kind: 'retry' | 'continue' | 'cap' | 'skip'
   code?: string
   provider?: string
@@ -277,9 +272,12 @@ const stats = {
 const bump = (bag: Record<string, number>, key: string): void => {
   if (key !== '') bag[key] = (bag[key] ?? 0) + 1
 }
+const addRecent = (recent: StatEntry[], entry: StatEntry): void => {
+  recent.push(entry)
+  if (recent.length > RECENT_MAX) recent.shift()
+}
 const pushStat = (entry: StatEntry): void => {
-  stats.recent.push(entry)
-  while (stats.recent.length > RECENT_MAX) stats.recent.shift()
+  addRecent(stats.recent, entry)
   appendEvent(entry)
 }
 
@@ -298,6 +296,7 @@ const appendEvent = (entry: StatEntry): void => {
     }
     if (eventsBytes > EVENTS_MAX_BYTES) {
       writeFileSync(EVENTS_FILE, line)
+      eventCache = undefined
       eventsBytes = bytes
       return
     }
@@ -333,11 +332,14 @@ const emptyLifetime = (): Lifetime => ({
   events: 0,
 })
 
-/** 增量缓存：记录已解析到的字节偏移，新事件只解析新增部分（整文件 512KB 不再每次重读）。 */
-let lifetimeCache: { offset: number; value: Lifetime } | null = null
+/** 累计与最近记录共用完整行的字节偏移，刷新时只解析新追加的事件。 */
+interface EventStats {
+  lifetime: Lifetime
+  recent: StatEntry[]
+}
+let eventCache: (EventStats & { offset: number; mtimeMs: number }) | undefined
 
-/** 把一批 JSONL 文本累加进 value（只统计完整行；不完整的尾巴由调用方决定偏移）。 */
-function accumulateLifetime(value: Lifetime, text: string): void {
+function accumulateEvents({ lifetime: value, recent }: EventStats, text: string): void {
   for (const line of text.split('\n')) {
     if (line === '') continue
     let entry: StatEntry
@@ -346,6 +348,7 @@ function accumulateLifetime(value: Lifetime, text: string): void {
     } catch {
       continue // 截断的半行 / 损坏行
     }
+    addRecent(recent, entry)
     value.events += 1
     if (typeof entry.t === 'number' && (value.since === 0 || entry.t < value.since)) value.since = entry.t
     if (entry.kind === 'retry') {
@@ -358,59 +361,39 @@ function accumulateLifetime(value: Lifetime, text: string): void {
   }
 }
 
-/** 汇总 events.jsonl 的累计值。计数口径与内存版一致：byCode/byProvider 只统计重试条目。 */
-function readLifetime(): Lifetime {
-  let size: number
+/** 文件不可用时，最近记录回退到本进程。 */
+function readEventStats(): EventStats {
+  let file
   try {
-    size = statSync(EVENTS_FILE).size
+    file = statSync(EVENTS_FILE)
   } catch {
-    lifetimeCache = null
-    return emptyLifetime()
+    eventCache = undefined
+    return { lifetime: emptyLifetime(), recent: stats.recent }
   }
-  // 文件被截断 / 重写（超过 512KB 后的整文件重写）⇒ 从零重算
-  if (lifetimeCache === null || size < lifetimeCache.offset) {
-    lifetimeCache = { offset: 0, value: emptyLifetime() }
+  const { size, mtimeMs } = file
+  // 其他进程轮转后，文件可能正好与上次读完时等长。
+  if (!eventCache || size < eventCache.offset || (size === eventCache.offset && mtimeMs !== eventCache.mtimeMs)) {
+    eventCache = { offset: 0, mtimeMs, lifetime: emptyLifetime(), recent: [] }
   }
-  if (size === lifetimeCache.offset) return lifetimeCache.value
-  let fd: number
+  const cache = eventCache
+  if (size === cache.offset) return cache
+  let fd: number | undefined
   try {
     fd = openSync(EVENTS_FILE, 'r')
-  } catch {
-    return lifetimeCache.value
-  }
-  try {
-    const len = size - lifetimeCache.offset
-    const buf = Buffer.allocUnsafe(len)
-    const read = readSync(fd, buf, 0, len, lifetimeCache.offset)
-    if (read <= 0) return lifetimeCache.value
-    const text = buf.toString('utf8', 0, read)
-    const lastNl = text.lastIndexOf('\n')
-    if (lastNl < 0) return lifetimeCache.value // 还没有完整行（正在写）
-    const complete = text.slice(0, lastNl)
-    accumulateLifetime(lifetimeCache.value, complete)
-    lifetimeCache.offset += Buffer.byteLength(complete, 'utf8') + 1
-  } catch {
-    /* 读失败：保持旧偏移，下次重试 */
-  } finally {
-    try { closeSync(fd) } catch { /* 已关 */ }
-  }
-  return lifetimeCache.value
-}
-
-/** 读最近 limit 条观测记录（**跨进程**：含重启前的历史）；文件不可用时退回内存。 */
-function readRecentEvents(limit: number): StatEntry[] {
-  // 只从文件尾部读 limit+8 行（原实现每次 /stats 读整个 512KB 文件再 split）
-  const lines = readTailLines(EVENTS_FILE, limit + 8)
-  if (lines === undefined) return stats.recent.slice(-limit)
-  const out: StatEntry[] = []
-  for (let i = lines.length - 1; i >= 0 && out.length < limit; i -= 1) {
-    try {
-      out.push(JSON.parse(lines[i]) as StatEntry)
-    } catch {
-      /* 截断的半行 / 损坏行：跳过 */
+    const buf = Buffer.allocUnsafe(size - cache.offset)
+    const read = readSync(fd, buf, 0, buf.length, cache.offset)
+    const end = buf.subarray(0, read).lastIndexOf(10) + 1
+    if (end > 0) {
+      accumulateEvents(cache, buf.toString('utf8', 0, end))
+      cache.offset += end
+      cache.mtimeMs = mtimeMs
     }
+    return cache
+  } catch {
+    return { lifetime: cache.lifetime, recent: stats.recent }
+  } finally {
+    try { if (fd !== undefined) closeSync(fd) } catch { /* 已关 */ }
   }
-  return out.reverse()
 }
 
 /** agent.inbox 是否已有待处理消息（用户自己排队/steer 的输入）。 */
@@ -825,8 +808,7 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
     setDiagActive(live.enabled || live.autoContinue)
   }
 
-  /** 会话 → 最近一次请求的 provider/model（request/context、request/header 携带），
-   *  给 overrides 的 model 匹配用：宿主侧 payload 里只有 provider，没有 model。 */
+  /** 会话 → 最近一次请求的 provider/model，供旧内核的覆盖规则和观测面板使用。 */
   const models = new Map<string, { provider: string; model: string }>()
 
   /** 记下会话的 provider/model；超 STATE_MAX 丢最早插入的（长跑进程里会话只增不减）。 */
@@ -856,10 +838,14 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
    *   session.requestHeader()?.config → canonicalHeader 归一后的 header（含 model）
    * 取到就补进缓存，后续事件走快路径。
    */
-  const modelOf = (session: any, provider: string): string => {
+  const modelOf = (session: any, provider: string, requested?: string): string => {
     const id = String(session?.id ?? '')
-    if (id === '') return ''
+    if (id === '') return requested ?? ''
     const known = models.get(id)
+    if (requested) {
+      if (known?.model !== requested || known.provider !== provider) rememberModel(id, provider, requested)
+      return requested
+    }
     if (known?.model) return known.model
     let meta: any
     try {
@@ -958,6 +944,24 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
     }
   })
 
+  // 内核按 provider 和完整策略计次，Retry-After 抬高 maxDelayMs 会换一组计数。
+  // 同一步内按 provider 合计已安排的 normal 重试，热重载时只回看当前步。
+  const retryCounts = new WeakMap<object, Record<string, number>>()
+  const retriesUsed = (session: any, provider: string): number => {
+    let counts = retryCounts.get(session)
+    if (!counts) {
+      counts = Object.create(null) as Record<string, number>
+      const log = session.log
+      for (let i = (log?.length ?? 0) - 1; i >= 0; i -= 1) {
+        const { type, data } = log[i]
+        if (type === 'step/start' || type === 'turn/end') break
+        if (type === 'llm/retry' && data.mode === 'normal') bump(counts, data.provider)
+      }
+      retryCounts.set(session, counts)
+    }
+    return counts[provider] ?? 0
+  }
+
   // prepend：抢在官方 llm-retry 之前改写 retryPolicy，官方 recover 直接消费覆盖值。
   // retryableCodes 与 provider 默认值取并集（补充不覆盖），让 INVALID_REQUEST 等自定义码生效。
   //
@@ -971,7 +975,7 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
     code?: string
     failure?: { code?: string; providerRetryAfterMs?: number }
     reason?: { kind?: string; failure?: { code?: string; providerRetryAfterMs?: number } }
-    config?: { provider?: string }
+    config?: { provider?: string; model?: string }
     provider?: string
     turn?: number
     agent?: any
@@ -995,7 +999,8 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
     const provider = typeof payload?.provider === 'string'
       ? payload.provider
       : typeof payload?.config?.provider === 'string' ? payload.config.provider : ''
-    const model = modelOf(payload?.agent?.session, provider)
+    const session = payload?.agent?.session
+    const model = modelOf(session, provider, payload?.config?.model)
     // provider/model 覆盖：按配置顺序取第一条命中；-1 的字段继承全局值。
     const override = matchOverride(cfg.overrides, provider, model)
     const eff = {
@@ -1014,13 +1019,17 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
     // 于是落回「按建议等」分支，等到的是上限而不是放弃。
     const hintRaw = failure?.providerRetryAfterMs
     const hint = typeof hintRaw === 'number' && Number.isFinite(hintRaw) && hintRaw > 0 ? Math.floor(hintRaw) : 0
-    let retryAfterUsed = 0
     if (cfg.enabled && hint > 0 && cfg.honorProviderRetryAfter) {
       const cap = Math.max(1000, cfg.maxProviderRetryAfterMs)
       const used = Math.min(hint, cap)
-      if (used < hint && failure) failure.providerRetryAfterMs = used
-      eff.maxDelayMs = Math.max(eff.maxDelayMs, used)
-      retryAfterUsed = used
+      // 内核冻结了 failure。只替换传给下游的副本，保留原始错误。
+      if (used < hint && failure && payload) {
+        const capped = { ...failure, providerRetryAfterMs: used }
+        if (payload.failure) payload.failure = capped
+        else if (reason) payload.reason = { ...reason, failure: capped }
+      }
+      // 长等待共用同一策略；没有建议时仍使用本地最大退避。
+      if (used > eff.maxDelayMs) eff.maxDelayMs = cap
       diag(
         `provider retry-after: 上游建议 ${hint}ms → 采用 ${used}ms` +
           `（maxDelayMs 抬到 ${eff.maxDelayMs}ms${used < hint ? '，建议已按上限截断' : ''}）`,
@@ -1033,14 +1042,10 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
         // （2026-10-17 补上；无论开关是否开启都记，用作触发频率的实证）。
         `${hint > 0 ? ` retryAfter=${hint}ms` : ''}`,
     )
-    if (cfg.enabled) {
-      stats.retries += 1
-      bump(stats.byCode, code)
-      bump(stats.byProvider, provider)
-      pushStat({ t: Date.now(), kind: 'retry', code, provider, model, turn: payload?.turn, delayMs: retryAfterUsed > 0 ? retryAfterUsed : eff.initialDelayMs })
-    }
     if (cfg.enabled && payload && payload.retryPolicy && typeof payload.retryPolicy === 'object') {
       const p = payload.retryPolicy
+      // maxRetries 本身也参与内核的策略分组，只有耗尽时才将本次上限置零。
+      if (p.mode === 'normal' && session && retriesUsed(session, provider) >= eff.maxRetries) eff.maxRetries = 0
       const mergedCodes = cfg.retryableCodes.length > 0
         ? [...new Set([...(p.retryableCodes ?? []), ...cfg.retryableCodes])]
         : p.retryableCodes
@@ -1208,17 +1213,14 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
     // 判定必须发生在投递前、且用当前 session.log（两处都满足：主路径同步收到
     // turn/end 时该回合全部事件已入 log；兜底路径 idle 时更齐）。
     const hasVisibleText = visibleTextBeforeTurnEnd(session, turn)
-    state.chain += 1
-    const expectedChain = state.chain
     const sessionId = String(session.id)
     const attempt = (round: number): void => {
       void (async () => {
         try {
           if (typeof agent.whenIdle === 'function') await agent.whenIdle()
           else await new Promise((resolve) => setTimeout(resolve, 0))
-          // 等待期间情况可能已经变了：跑了新回合、人工重新发言（chain 被重置）、
-          // 或会话已 dispose。任何一种都放弃，绝不补一发过期的续写。
-          if (disposed || state.lastTurn !== turn || state.chain !== expectedChain || !states.has(sessionId)) {
+          // 新回合会更新 lastTurn，人工发言或会话释放会替换或移除原账本。
+          if (disposed || state.lastTurn !== turn || states.get(sessionId) !== state) {
             diag(
               `放弃投递 round=${round} via=${via} session=${sessionId} turn=${turn}` +
                 ` disposed=${disposed} lastTurn=${state.lastTurn} chain=${state.chain}`,
@@ -1233,12 +1235,17 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
             return
           }
           const fresh = current()
+          if (!fresh.autoContinue || state.chain >= fresh.maxContinuations || (transientFailure && !fresh.continueOnError)) {
+            diag(`放弃投递 round=${round} via=${via} session=${sessionId}：等待期间续写设置已变化`)
+            return
+          }
           const custom = fresh.continuationPrompt.trim()
           // 成因不同 → 默认文案不同（见 DEFAULT_ERROR_CONTINUATION_PROMPT 的注释）；
           // 用户自定义的 continuationPrompt 两种情况都优先。
           const prompt =
             custom || (transientFailure ? DEFAULT_ERROR_CONTINUATION_PROMPT : DEFAULT_CONTINUATION_PROMPT)
           agent.followup(makeContinuationMessage(prompt))
+          state.chain += 1
           stats.continues += 1
           const known = models.get(sessionId)
           pushStat({ t: Date.now(), kind: 'continue', turn, provider: known?.provider, model: known?.model })
@@ -1260,15 +1267,39 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
       try {
         if (!session || !event || typeof event.type !== 'string') return
         switch (event.type) {
+          case 'step/start':
+            retryCounts.delete(session)
+            return
+          case 'llm/retry': {
+            const counts = retryCounts.get(session)
+            if (counts && event.data.mode === 'normal') bump(counts, event.data.provider)
+            return
+          }
+          case 'llm/retry-started': {
+            if (!current().enabled) return
+            // 同一重试链复用 retryId。等内核确认开始，再取本次计划的实际等待时间。
+            const { retryId, retry } = event.data
+            const plan = session.log.findLast((e: any) => e.type === 'llm/retry')?.data
+            if (!plan || plan.retryId !== retryId || plan.retry !== retry) return
+            const { provider, turn, delayMs } = plan
+            const code = plan.failure.code
+            const model = modelOf(session, provider)
+            stats.retries += 1
+            bump(stats.byCode, code)
+            bump(stats.byProvider, provider)
+            pushStat({ t: event.time, kind: 'retry', code, provider, model, turn, delayMs })
+            return
+          }
           case 'user/message': {
-            const state = stateOf(String(session.id))
             const source = event.data && event.data.source
             const kind = source && source.kind
-            // 真人重新发言 = 旧截断链作废，计数归零
+            // 换掉账本以取消仍在等待的首次续写，保留 lastTurn 防止 idle 兜底重复投递。
             if (kind === 'user') {
+              const id = String(session.id)
+              const state = states.get(id)
+              if (!state) return
               if (state.chain > 0) diag(`人工发言，重置续写链 session=${session.id} chain=${state.chain}`)
-              state.chain = 0
-              state.capped = false
+              states.set(id, { chain: 0, capped: false, lastTurn: state.lastTurn })
               return
             }
             // 识别自己的续写消息：v4 形态 kind='plugin:'+NS（历史会话迁移后也是它），
@@ -1278,7 +1309,7 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
             }
             return
           }
-          // 模型名只在请求元数据里：payload 里只有 provider，overrides 的 model 匹配全靠这里
+          // 旧内核的失败事件不带模型名，提前缓存请求元数据。
           case 'request/context':
           case 'request/header': {
             const meta = event.type === 'request/context' ? event.data : event.data?.header?.config
@@ -1289,6 +1320,7 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
             return
           }
           case 'turn/end': {
+            retryCounts.delete(session)
             const reason = event.data && event.data.reason
             if (!reason || typeof reason.kind !== 'string') return
             const code = reason.error?.code ?? reason.error?.failure?.code ?? reason.failure?.code
@@ -1306,8 +1338,8 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
             return
         }
       } catch (error) {
-        diag(`自动续写处理异常（session/event）：${error instanceof Error ? `${error.message}\n${error.stack ?? ''}` : String(error)}`)
-        ctx.logger.warn('[dsh-llm-retry-settings] 自动续写处理失败', error)
+        diag(`会话事件处理异常（${event.type}）：${error instanceof Error ? `${error.message}\n${error.stack ?? ''}` : String(error)}`)
+        ctx.logger.warn('[dsh-llm-retry-settings] 会话事件处理失败', error)
       }
     },
   )
@@ -1389,6 +1421,7 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
               return
             }
             const cfg = current()
+            const { recent, lifetime } = readEventStats()
             json(res, 200, {
               plugin: name,
               diagTag: DIAG_TAG,
@@ -1398,10 +1431,8 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
                 ...cfg,
                 continuationPrompt: cfg.continuationPrompt.trim() === '' ? '(内置默认)' : '(自定义)',
               },
-              // recent 读 events.jsonl 尾部 ⇒ 跨进程（重启后仍能看到上一次进程的重试）；
-              // lifetime 是同一文件的累计（面板主数字）；stats 保留本进程计数（小字对照）。
-              stats: { ...stats, recent: readRecentEvents(RECENT_MAX) },
-              lifetime: readLifetime(),
+              stats: { ...stats, recent },
+              lifetime,
               models: Object.fromEntries(models),
             })
           },
@@ -1422,7 +1453,7 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
             const asked = raw === null || raw.trim() === '' ? 80 : Number(raw)
             const tail = Math.min(Math.max(Number.isFinite(asked) ? Math.trunc(asked) : 80, 1), 500)
             try {
-              const lines = readTailLines(LOG_FILE, tail) ?? []
+              const lines = readLogTail(tail)
               json(res, 200, { path: LOG_FILE, tail, lines })
             } catch (error) {
               json(res, 200, { path: LOG_FILE, tail: 0, lines: [], error: String(error) })
