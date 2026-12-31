@@ -894,89 +894,103 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
 
   // prepend：抢在官方 llm-retry 之前改写 retryPolicy，官方 recover 直接消费覆盖值。
   // retryableCodes 与 provider 默认值取并集（补充不覆盖），让 INVALID_REQUEST 等自定义码生效。
-  ctx.on(
-    'agent/request-error',
-    (
-      payload: {
-        retryPolicy?: any
-        code?: string
-        failure?: { code?: string; providerRetryAfterMs?: number }
-        provider?: string
-        turn?: number
-        agent?: any
-      } | undefined,
-      next: (() => Promise<unknown>) | undefined,
-    ) => {
-      // 事件时刻重读：不依赖 scope.watch 是否回调过（v0.1.7 首发版曾因配置停留在
-      // 激活时的旧值而整条链路静默失效，这里连同自动续写一起改成 pull 式）。
-      const cfg = current()
-      // 诊断锚点：agent/* 钩子能不能到达本插件（本插件的核心功能全靠它）。
-      // 若 host.log 里只见这条不见 turn/end 那条，说明 session/event 派发不到我们；
-      // 两条都没有则是整个 agent/* 链路的问题（重试覆盖同样失效）。
-      const code = payload?.code ?? payload?.failure?.code ?? ''
-      const provider = typeof payload?.provider === 'string' ? payload.provider : ''
-      const model = modelOf(payload?.agent?.session, provider)
-      // provider/model 覆盖：按配置顺序取第一条命中；-1 的字段继承全局值。
-      const override = matchOverride(cfg.overrides, provider, model)
-      const eff = {
-        maxRetries: override && override.maxRetries >= 0 ? override.maxRetries : cfg.maxRetries,
-        initialDelayMs: override && override.initialDelayMs >= 0 ? override.initialDelayMs : cfg.initialDelayMs,
-        maxDelayMs: override && override.maxDelayMs >= 0 ? override.maxDelayMs : cfg.maxDelayMs,
-        jitterRatio: override && override.jitterRatio >= 0 ? override.jitterRatio : cfg.jitterRatio,
-      }
-      if (eff.initialDelayMs > eff.maxDelayMs) eff.initialDelayMs = eff.maxDelayMs
-      // —— 尊重上游的 Retry-After 建议（2026-10-17，内核分支逐行读过）——
-      // dsh-llm-retry/lib/index.js:168-172：
-      //   建议 ≤ maxDelayMs → delayMs = 建议（按建议等）
-      //   建议 > maxDelayMs → mode=normal 直接 return next()（放弃重试）；mode=always 退回本地退避
-      // 所以这里做两件事：① 把 maxDelayMs 抬到装得下建议；② 建议超过用户上限时，把
-      // failure.providerRetryAfterMs 改写为上限 —— 官方监听器随后读到的是改写后的值，
-      // 于是落回「按建议等」分支，等到的是上限而不是放弃。
-      const hintRaw = payload?.failure?.providerRetryAfterMs
-      const hint = typeof hintRaw === 'number' && Number.isFinite(hintRaw) && hintRaw > 0 ? Math.floor(hintRaw) : 0
-      let retryAfterUsed = 0
-      if (cfg.enabled && hint > 0 && cfg.honorProviderRetryAfter) {
-        const cap = Math.max(1000, cfg.maxProviderRetryAfterMs)
-        const used = Math.min(hint, cap)
-        if (used < hint && payload?.failure) payload.failure.providerRetryAfterMs = used
-        eff.maxDelayMs = Math.max(eff.maxDelayMs, used)
-        retryAfterUsed = used
-        diag(
-          `provider retry-after: 上游建议 ${hint}ms → 采用 ${used}ms` +
-            `（maxDelayMs 抬到 ${eff.maxDelayMs}ms${used < hint ? '，建议已按上限截断' : ''}）`,
-        )
-      }
+  //
+  // 事件名：内核 0.4.1（2027-01 实测）把 `agent/request-error` 改成了 `agent/request-finish`，
+  // payload 从 { provider, failure } 变成 { config: { provider }, reason: { kind, failure } }，
+  // 且**成功结束也会触发**（reason.kind 可能是 completed / max-tokens / aborted）。
+  // 两个事件都注册：旧内核（<=0.2.x）走 request-error，新内核走 request-finish。
+  // 不改监听器就会静默失效 —— 表现是内核用默认 maxRetries=5，界面显示「重试 3/5」。
+  type RequestFailurePayload = {
+    retryPolicy?: any
+    code?: string
+    failure?: { code?: string; providerRetryAfterMs?: number }
+    reason?: { kind?: string; failure?: { code?: string; providerRetryAfterMs?: number } }
+    config?: { provider?: string }
+    provider?: string
+    turn?: number
+    agent?: any
+  }
+  const onRequestFailure = (
+    payload: RequestFailurePayload | undefined,
+    next: (() => Promise<unknown>) | undefined,
+  ) => {
+    // request-finish 事件在成功时也会发：只有 reason.kind === 'error' 才是失败。
+    // aborted 不改写（交给内核自己的判断）；旧事件没有 reason 字段，照旧处理。
+    const reason = payload?.reason
+    if (reason !== undefined && reason.kind !== 'error') return next ? next() : undefined
+    const failure = payload?.failure ?? (reason ? reason.failure : undefined)
+    // 事件时刻重读：不依赖 scope.watch 是否回调过（v0.1.7 首发版曾因配置停留在
+    // 激活时的旧值而整条链路静默失效，这里连同自动续写一起改成 pull 式）。
+    const cfg = current()
+    // 诊断锚点：agent/* 钩子能不能到达本插件（本插件的核心功能全靠它）。
+    // 若 host.log 里只见这条不见 turn/end 那条，说明 session/event 派发不到我们；
+    // 两条都没有则是整个 agent/* 链路的问题（重试覆盖同样失效）。
+    const code = payload?.code ?? failure?.code ?? ''
+    const provider = typeof payload?.provider === 'string'
+      ? payload.provider
+      : typeof payload?.config?.provider === 'string' ? payload.config.provider : ''
+    const model = modelOf(payload?.agent?.session, provider)
+    // provider/model 覆盖：按配置顺序取第一条命中；-1 的字段继承全局值。
+    const override = matchOverride(cfg.overrides, provider, model)
+    const eff = {
+      maxRetries: override && override.maxRetries >= 0 ? override.maxRetries : cfg.maxRetries,
+      initialDelayMs: override && override.initialDelayMs >= 0 ? override.initialDelayMs : cfg.initialDelayMs,
+      maxDelayMs: override && override.maxDelayMs >= 0 ? override.maxDelayMs : cfg.maxDelayMs,
+      jitterRatio: override && override.jitterRatio >= 0 ? override.jitterRatio : cfg.jitterRatio,
+    }
+    if (eff.initialDelayMs > eff.maxDelayMs) eff.initialDelayMs = eff.maxDelayMs
+    // —— 尊重上游的 Retry-After 建议（2026-10-17，内核分支逐行读过）——
+    // dsh-llm-retry/lib/index.js:168-172：
+    //   建议 ≤ maxDelayMs → delayMs = 建议（按建议等）
+    //   建议 > maxDelayMs → mode=normal 直接 return next()（放弃重试）；mode=always 退回本地退避
+    // 所以这里做两件事：① 把 maxDelayMs 抬到装得下建议；② 建议超过用户上限时，把
+    // failure.providerRetryAfterMs 改写为上限 —— 官方监听器随后读到的是改写后的值，
+    // 于是落回「按建议等」分支，等到的是上限而不是放弃。
+    const hintRaw = failure?.providerRetryAfterMs
+    const hint = typeof hintRaw === 'number' && Number.isFinite(hintRaw) && hintRaw > 0 ? Math.floor(hintRaw) : 0
+    let retryAfterUsed = 0
+    if (cfg.enabled && hint > 0 && cfg.honorProviderRetryAfter) {
+      const cap = Math.max(1000, cfg.maxProviderRetryAfterMs)
+      const used = Math.min(hint, cap)
+      if (used < hint && failure) failure.providerRetryAfterMs = used
+      eff.maxDelayMs = Math.max(eff.maxDelayMs, used)
+      retryAfterUsed = used
       diag(
-        `request-error enabled=${cfg.enabled} code=${code || '(n/a)'} provider=${provider || '(n/a)'}` +
-          ` model=${model || '(n/a)'}${override ? ` override=${override.provider}/${override.model}` : ''}` +
-          // 上游有没有给 Retry-After 建议：这一项以前没记，导致「到底谁会说这句话」只能靠猜
-          // （2026-10-17 补上；无论开关是否开启都记，用作触发频率的实证）。
-          `${hint > 0 ? ` retryAfter=${hint}ms` : ''}`,
+        `provider retry-after: 上游建议 ${hint}ms → 采用 ${used}ms` +
+          `（maxDelayMs 抬到 ${eff.maxDelayMs}ms${used < hint ? '，建议已按上限截断' : ''}）`,
       )
-      if (cfg.enabled) {
-        stats.retries += 1
-        bump(stats.byCode, code)
-        bump(stats.byProvider, provider)
-        pushStat({ t: Date.now(), kind: 'retry', code, provider, model, turn: payload?.turn, delayMs: retryAfterUsed > 0 ? retryAfterUsed : eff.initialDelayMs })
+    }
+    diag(
+      `request-error enabled=${cfg.enabled} code=${code || '(n/a)'} provider=${provider || '(n/a)'}` +
+        ` model=${model || '(n/a)'}${override ? ` override=${override.provider}/${override.model}` : ''}` +
+        // 上游有没有给 Retry-After 建议：这一项以前没记，导致「到底谁会说这句话」只能靠猜
+        // （2026-10-17 补上；无论开关是否开启都记，用作触发频率的实证）。
+        `${hint > 0 ? ` retryAfter=${hint}ms` : ''}`,
+    )
+    if (cfg.enabled) {
+      stats.retries += 1
+      bump(stats.byCode, code)
+      bump(stats.byProvider, provider)
+      pushStat({ t: Date.now(), kind: 'retry', code, provider, model, turn: payload?.turn, delayMs: retryAfterUsed > 0 ? retryAfterUsed : eff.initialDelayMs })
+    }
+    if (cfg.enabled && payload && payload.retryPolicy && typeof payload.retryPolicy === 'object') {
+      const p = payload.retryPolicy
+      const mergedCodes = cfg.retryableCodes.length > 0
+        ? [...new Set([...(p.retryableCodes ?? []), ...cfg.retryableCodes])]
+        : p.retryableCodes
+      payload.retryPolicy = {
+        ...p,
+        ...(p.mode === 'normal' ? { maxRetries: eff.maxRetries } : {}),
+        ...(mergedCodes ? { retryableCodes: mergedCodes } : {}),
+        initialDelayMs: eff.initialDelayMs,
+        maxDelayMs: eff.maxDelayMs,
+        jitterRatio: eff.jitterRatio,
       }
-      if (cfg.enabled && payload && payload.retryPolicy && typeof payload.retryPolicy === 'object') {
-        const p = payload.retryPolicy
-        const mergedCodes = cfg.retryableCodes.length > 0
-          ? [...new Set([...(p.retryableCodes ?? []), ...cfg.retryableCodes])]
-          : p.retryableCodes
-        payload.retryPolicy = {
-          ...p,
-          ...(p.mode === 'normal' ? { maxRetries: eff.maxRetries } : {}),
-          ...(mergedCodes ? { retryableCodes: mergedCodes } : {}),
-          initialDelayMs: eff.initialDelayMs,
-          maxDelayMs: eff.maxDelayMs,
-          jitterRatio: eff.jitterRatio,
-        }
-      }
-      return next ? next() : undefined
-    },
-    { prepend: true },
-  )
+    }
+    return next ? next() : undefined
+  }
+  ctx.on('agent/request-error', onRequestFailure, { prepend: true })
+  ctx.on('agent/request-finish', onRequestFailure, { prepend: true })
 
   // —— 自动续写：输出 token 上限截断的补救 ——
   //
