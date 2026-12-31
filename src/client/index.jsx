@@ -7,10 +7,10 @@
  *  - inject: ["slots", "settingsScope"]，运行时由客户端 runner 注入
  *
  * 布局（v0.2 重构）：
- *  - 头部：标题 + 开关状态徽标 + 描述 + 实时摘要行
- *  - 「重试行为」2×2 卡片网格（次数 / 初始退避 / 最大退避 / 抖动）
- *  - 「补充可重试错误码」chip 多选：错误码集合可枚举，勾选即合并进
- *    provider 内置列表（并集不覆盖）；未知自定义码以虚线 chip 展示同样可取消
+ *  - 头部：标题和总开关，策略摘要和保存操作
+ *  - 重试行为：次数、初始退避、最大退避、抖动及等待时间
+ *  - 重试错误码按类别多选，勾选即合并进
+ *    provider 内置列表（并集不覆盖）；自定义码也可取消
  *
  * 交互模型（草稿 + 显式保存）：
  *  - 输入只改本地草稿，标脏；「保存」批量提交变更字段并对账快照验证
@@ -152,101 +152,101 @@ const CODE_RE = /^[A-Z0-9_][A-Z0-9_.-]*$/
 
 const ZH = {
   title: 'LLM 自动重试',
-  desc: '失败请求自动重试；回答被 token 上限截断时自动续写。',
-  badgeOn: '覆盖已开启',
-  badgeOff: '未开启',
-  statusOff: '沿用各 provider 自带的重试策略',
-  statusOn: (n, init, max, j, c) => `最多重试 ${n} 次 · 退避 ${init}ms→${max}ms · 抖动 ${j} · 补充 ${c} 个错误码`,
-  continueOn: (n) => `截断自动续写 ≤${n} 次`,
-  continueOff: '截断不自动续写',
+  badgeOn: '已开启',
+  badgeOff: '已关闭',
+  statusOff: '使用服务商默认策略',
+  statusOn: (n) => n === 0 ? '不重试' : `最多重试 ${n} 次`,
+  continueOn: (n) => `截断后最多续写 ${n} 次`,
+  continueOff: '自动续写已关闭',
   groupBehavior: '重试行为',
   fieldRetries: '最大重试次数',
-  fieldRetriesHint: '失败后最多重试几次；0 = 不重试',
-  fieldInitial: '初始退避',
-  fieldInitialHint: '第一次重试前等待的毫秒数，此后按指数增长',
-  fieldMax: '最大退避',
-  fieldMaxHint: '退避时间封顶的毫秒数',
-  fieldJitter: '抖动比例',
-  fieldJitterHint: '0~1，给退避加随机抖动避免同时重试',
-  honorRetryAfter: '尊重上游的重试建议',
-  honorRetryAfterHint: '上游回「N 秒后再试」（Retry-After / 排队）时，自动把最大退避抬到装得下它——内核只在建议不超过最大退避时按建议等待，超过就直接放弃重试。',
+  fieldRetriesHint: '设为 0 时不重试',
+  fieldInitial: '首次重试间隔',
+  fieldInitialHint: '首次重试前等待的时间，之后每次翻倍。',
+  fieldMax: '最大重试间隔',
+  fieldMaxHint: '每次重试的间隔不会超过这个值。',
+  fieldJitter: '随机浮动比例',
+  fieldJitterHint: '取值范围为 0 至 1。例如 0.1 表示上下浮动 10%。',
+  honorRetryAfter: '采用服务商建议的等待时间',
+  honorRetryAfterHint: '收到 Retry-After 时优先采用，超过上限则按上限等待。',
   maxRetryAfter: '等待上限',
-  maxRetryAfterHint: '上游建议超过此值时按此值等待（而不是放弃重试）',
-  groupCodes: '补充可重试的错误码',
-  fieldCodesHint: '按“重试有没有恢复价值”分六组列出，组内已选中的码自动靠前并计数。勾选的码与 provider 内置列表取并集（不覆盖已有码）。琥珀色 = 重试通常无意义，慎选；STREAM_ERROR 流式失败归入 PI_AI_ERROR，SSE 卡流归入 TIMEOUT。provider 配置里手工加入、不在清单内的码会以虚线“自定义”组出现。',
-  codesNone: '未勾选任何补充码——仅按 provider 内置码重试',
-  codesCount: (n) => `将补充 ${n} 个错误码`,
+  maxRetryAfterHint: '建议等待时间不会超过此上限。',
+  groupCodes: '重试错误码',
+  fieldCodesHint: '勾选的错误码会加入服务商的默认列表。',
+  codesNone: '仅使用默认错误码',
+  codesCount: (n) => `已选 ${n} 个`,
   codesClear: '清空',
-  codesCustom: '自定义',
-  codesCustomHint: '不在已知清单内（provider 配置手工加的，或在此输入后保存）',
+  codesCustom: '自定义错误码',
   codesCustomChip: '自定义错误码，点击取消勾选',
-  codesAddPlaceholder: '输入自定义错误码，如 MY_PROVIDER_BUSY',
+  codesAddPlaceholder: '自定义错误码，例如 MY_PROVIDER_BUSY',
   codesAddBtn: '添加',
-  codesAddDup: (c) => `已勾选或已存在：${c}`,
+  codesAddDup: (c) => `已选中 ${c}`,
   codesAddBad: (c) => `${c} 含空白或非法字符（仅限 A-Z 0-9 _ - .）`,
-  groupContinue: '输出截断自动续写',
+  groupContinue: '自动续写',
   switchOn: '开启',
   switchOff: '关闭',
-  continueHint: '回答被输出 token 上限截断时（宿主会显示「已达到输出 token 上限」），自动替你发一条「继续」，'
-    + '模型接着上文往下写。这不是请求失败，上面的重试策略管不到它；两者互不影响。',
-  continueLog: '宿主半边把日志写进 ~/.dsh/logs/dsh-llm-retry-settings/host.log。',
-  logTitle: '排错日志',
+  continueHint: '回复达到输出上限时，自动发送续写提示词。',
+  logTitle: '诊断日志',
   logFile: '~/.dsh/logs/dsh-llm-retry-settings/host.log',
   logOpen: '打开日志',
   logCopied: '已复制日志路径，粘贴到资源管理器地址栏即可。',
   logManual: '当前环境拿不到日志路径也复制不了，请手动访问上面的路径。',
-  continueZero: '次数为 0：开关虽开，实际不会补写任何一轮。',
+  continueZero: '次数为 0，当前不会自动续写。',
   fieldMaxContinue: '最多连续续写',
-  fieldMaxContinueHint: '同一次截断后连续补写的次数上限；模型正常说完或你重新发言即重新计数',
+  fieldMaxContinueHint: '回复完成或你再次发言后重新计数。',
   fieldPrompt: '续写提示词',
-  fieldPromptHint: '截断后自动发给模型的文案。留空用内置默认文案（「请从中断处直接继续输出…」）。',
-  fieldPromptPlaceholder: '留空 = 使用内置默认文案',
-  fieldPromptDefault: '当前使用内置默认文案',
-  fieldPromptCustom: '当前使用自定义文案',
+  fieldPromptHint: '留空时使用内置提示词。',
+  fieldPromptPlaceholder: '请从中断处直接继续输出…',
+  fieldPromptDefault: '使用默认提示词',
+  fieldPromptCustom: '使用自定义提示词',
   suffixTimes: '次',
   suffixMs: 'ms',
   save: '保存',
   revert: '放弃',
   saving: '保存中…',
-  saved: '已保存 ✓',
+  saved: '已保存',
   saveFailed: '保存失败',
   saveFailedHint: '写入被宿主拒绝。插件已自动重读配置并重写一次；仍失败请刷新页面再试。',
-  dirtyHint: '有未保存的修改',
-  hostStale: '宿主半边还是旧版（内核未重启）：覆盖规则 / 续写增强 / 观测面板可以看，但保存不生效、观测路由会 404。',
+  dirtyHint: '未保存',
+  hostStale: '请重启 DSH 内核后再保存设置。',
   // —— 退避可视化 + 预算 ——
-  groupBackoff: '退避与预算',
-  backoffEmpty: '重试次数为 0：不会产生任何等待。',
-  backoffBudget: (best, worst, n) => `预算：${n} 次重试累计等待 ${best}~${worst}（含抖动区间）`,
-  backoffSeq: (seq, n) => `序列：${seq}（共 ${n} 档）`,
-  backoffHint: (p) => `每次 ×2 递增并在「最大退避」处封顶；抖动给每一档 ±${p}% 的随机偏移。`,
+  groupBackoff: '重试间隔',
+  previewCount: (n) => `前 ${n} 次`,
+  backoffEmpty: '重试次数为 0，不会产生任何等待。',
+  backoffBudget: (duration, n) => `${n} 次重试累计等待 ${duration}`,
+  backoffSeq: (seq, n) => `${n} 次重试的等待时间为 ${seq}`,
+  backoffHint: (p) => p ? `每次等待翻倍，随机浮动 ±${p}%，最长不超过最大重试间隔。` : '每次等待翻倍，直到达到最大重试间隔。',
   // —— provider/model 覆盖 ——
-  groupOverrides: '按 provider / model 的策略',
-  overridesHint: '按顺序取第一条命中的规则：provider / model 支持 * 通配，留空或 * = 任意。数值留空即继承上面的全局值。model 匹配依赖宿主看到的最近一次请求元数据。',
-  overridesNone: '没有覆盖规则：所有 provider 都用上面的全局值。',
+  groupOverrides: '服务商和模型规则',
+  providerLabel: '服务商',
+  modelLabel: '模型',
+  overridesHint: '按顺序使用第一条匹配的规则。名称支持 * 通配，数值留空沿用全局设置。',
+  overridesNone: '所有服务商和模型均使用全局设置。',
   overrideProviderPlaceholder: '如 jyld2 或 *',
   overrideModelPlaceholder: '如 qwen3.8-flash 或 *',
-  overrideAdd: '＋ 添加一条',
+  overrideAdd: '添加规则',
   overrideRemove: '删除',
   overrideShortRetries: '次数',
-  overrideShortInitial: '初始',
-  overrideShortMax: '封顶',
-  overrideShortJitter: '抖动%',
+  overrideShortInitial: '初始 (ms)',
+  overrideShortMax: '上限 (ms)',
+  overrideShortJitter: '抖动 (%)',
   // —— 观测面板 ——
-  groupStats: '重试观测（累计 / 本进程）',
-  statsRefresh: '↻ 刷新',
+  groupStats: '重试统计',
+  statsRefresh: '刷新',
   statsLoading: '读取中…',
-  statsUnavailable: (msg) => `拿不到宿主数据：${msg}。宿主半边的观测路由需要重启内核后才注册。`,
-  statsRetries: '请求失败重试',
-  statsContinues: '自动续写',
-  statsCapped: '续写触顶',
+  statsUnavailable: (msg) => `无法读取重试记录，请稍后刷新。${msg}`,
+  statsRetries: '重试',
+  statsContinues: '续写',
+  statsCapped: '达到上限',
   statsSkipped: '让位用户',
   statsByCode: '按错误码',
-  statsByProvider: '按 provider',
-  statsRecent: '最近记录（含历史进程）',
-  statsInProcess: (n) => `本进程 ${n}`,
-  statsLifetimeNote: '累计来自 events.jsonl（上限 512KB，超限后最早的记录被清除）',
+  statsByProvider: '按服务商',
+  statsRecent: '最近记录',
+  statsInProcess: '本次运行',
+  statsTotal: '累计',
+  statsLifetimeNote: '累计值来自最近保留的 512 KB 记录。',
   statsEmpty: '暂无记录',
-  statsStale: '宿主半边未重载（内核未重启）：观测路由还没注册，重启后这里就有数据了。',
+  statsStale: '重启 DSH 内核后可查看重试记录。',
   statsKindRetry: '重试',
   statsKindContinue: '续写',
   statsKindCap: '触顶',
@@ -257,18 +257,18 @@ const ZH = {
     if (m < 1440) return `已运行 ${Math.floor(m / 60)} 小时 ${m % 60} 分`
     return `已运行 ${Math.floor(m / 1440)} 天 ${Math.floor((m % 1440) / 60)} 小时`
   },
-  statsModels: '当前会话模型（覆盖规则按它匹配）',
+  statsModels: '当前会话模型',
   statsDiag: (tag) => `宿主构建 ${tag}`,
   statsLogTail: '查看日志尾部',
   statsLogHide: '收起日志',
   statsLogEmpty: '（暂无日志）',
   // —— 续写增强 ——
-  continueOnError: '重试彻底失败后也续写',
-  continueOnErrorHint: '请求把重试次数用尽后，若结束原因是瞬时错误（超时 / 传输 / 服务端 / 流中断 / 空响应），也补一轮续写；确定性错误（参数、内容、凭证）不补。',
+  continueOnError: '重试耗尽后继续',
+  continueOnErrorHint: '仅用于超时、断流等临时故障。',
   fieldPromptTemplate: '提示词模板',
-  promptTemplateHint: '选模板只是把文案填进下面的输入框，仍可自由修改；选「内置默认」等于清空输入框。',
+  promptTemplateHint: '选中后可继续编辑，选择内置默认可清空。',
   promptTemplatePick: '插入模板…',
-  fieldPromptTemplateState: (name) => `当前使用模板：${name}`,
+  fieldPromptTemplateState: (name) => `使用「${name}」模板`,
 
   // —— 错误码分组与逐码说明（原先硬编码在 CODE_CATEGORIES / KNOWN_CODES 里，
   //    导致英文界面下 25 条 tooltip 与 6 个分组标题全是中文）——
@@ -326,99 +326,100 @@ const ZH = {
 
 const EN = {
   title: 'LLM auto-retry',
-  desc: 'Retries failed requests; auto-continues replies cut off by the token limit.',
-  badgeOn: 'override on',
-  badgeOff: 'off',
-  statusOff: 'Using each provider\'s built-in retry policy',
-  statusOn: (n, init, max, j, c) => `up to ${n} retries · backoff ${init}ms→${max}ms · jitter ${j} · ${c} extra codes`,
-  continueOn: (n) => `auto-continue ≤${n}`,
-  continueOff: 'no auto-continue',
+  badgeOn: 'On',
+  badgeOff: 'Off',
+  statusOff: 'Provider defaults',
+  statusOn: (n) => n === 0 ? 'No retries' : n === 1 ? '1 retry' : `Up to ${n} retries`,
+  continueOn: (n) => n === 1 ? '1 continuation' : `${n} continuations`,
+  continueOff: 'Auto-continue off',
   groupBehavior: 'Retry behavior',
   fieldRetries: 'Max retries',
-  fieldRetriesHint: 'How many times to retry after a failure; 0 = no retry',
-  fieldInitial: 'Initial backoff',
-  fieldInitialHint: 'Wait before the first retry, then grows exponentially',
-  fieldMax: 'Max backoff',
-  fieldMaxHint: 'Upper bound for the backoff wait',
+  fieldRetriesHint: 'Set to 0 to skip retries.',
+  fieldInitial: 'Initial delay',
+  fieldInitialHint: 'The delay doubles after each retry.',
+  fieldMax: 'Maximum delay',
+  fieldMaxHint: 'The longest delay between local retries.',
   fieldJitter: 'Jitter ratio',
-  fieldJitterHint: '0~1, randomizes each backoff to avoid synchronized retries',
-  honorRetryAfter: 'Honor the upstream retry hint',
-  honorRetryAfterHint: 'When the upstream answers "retry in N seconds" (Retry-After / queueing), raise the max backoff enough to fit it — the kernel only waits the hint when it fits within the max backoff, otherwise it gives up retrying.',
-  maxRetryAfter: 'Wait cap',
-  maxRetryAfterHint: 'Wait this long when the upstream hint exceeds it (instead of giving up the retry)',
-  groupCodes: 'Extra retryable error codes',
-  fieldCodesHint: 'Grouped into six buckets by "is retrying worth it"; picked codes float to the front of their group and are counted. Your picks are unioned with the provider\'s built-in list (never replacing it). Amber = retrying usually does not help. STREAM_ERROR folds into PI_AI_ERROR, SSE stalls into TIMEOUT. Codes added by hand in a provider config show up in a dashed "custom" group.',
-  codesNone: 'No extra codes — retry only the provider built-ins',
-  codesCount: (n) => `Adding ${n} error codes`,
+  fieldJitterHint: 'Use a ratio from 0 to 1. For example, 0.1 means ±10%.',
+  honorRetryAfter: 'Follow Retry-After',
+  honorRetryAfterHint: 'Use the provider’s suggested delay up to the limit below.',
+  maxRetryAfter: 'Retry-After limit',
+  maxRetryAfterHint: 'Caps the delay requested by the provider.',
+  groupCodes: 'Retry codes',
+  fieldCodesHint: 'Selections extend the provider’s default retry codes.',
+  codesNone: 'Provider defaults only',
+  codesCount: (n) => `${n} selected`,
   codesClear: 'Clear',
-  codesCustom: 'Custom',
-  codesCustomHint: 'Not in the known list (added by hand in a provider config, or typed here and saved)',
+  codesCustom: 'Custom code',
   codesCustomChip: 'Custom code — click to unselect',
-  codesAddPlaceholder: 'Type a code, e.g. MY_PROVIDER_BUSY',
+  codesAddPlaceholder: 'Custom code, e.g. MY_PROVIDER_BUSY',
   codesAddBtn: 'Add',
-  codesAddDup: (c) => `Already selected or listed: ${c}`,
+  codesAddDup: (c) => `${c} is already selected.`,
   codesAddBad: (c) => `${c} contains spaces or illegal characters (A-Z 0-9 _ - . only)`,
-  groupContinue: 'Auto-continue on truncation',
+  groupContinue: 'Auto-continue',
   switchOn: 'on',
   switchOff: 'off',
-  continueHint: 'When a reply is cut off by the output token limit (the host shows "Output token limit reached"), a "continue" turn is sent automatically so the model resumes. This is not a request failure, so the retry policy above never sees it; the two are independent.',
-  continueLog: 'The host half writes its log to ~/.dsh/logs/dsh-llm-retry-settings/host.log.',
-  logTitle: 'Troubleshooting log',
+  continueHint: 'Send the continuation prompt if a reply reaches its token limit.',
+  logTitle: 'Diagnostic log',
   logFile: '~/.dsh/logs/dsh-llm-retry-settings/host.log',
   logOpen: 'Open log',
   logCopied: 'Log path copied — paste it into Explorer\'s address bar.',
   logManual: 'This environment exposes neither the log path nor the clipboard; open the path above manually.',
-  continueZero: 'Zero rounds: the switch is on but nothing will be sent.',
+  continueZero: 'Set a limit above 0 to continue replies.',
   fieldMaxContinue: 'Max consecutive continuations',
-  fieldMaxContinueHint: 'Upper bound per truncation chain; resets once the model finishes or you speak again',
+  fieldMaxContinueHint: 'Resets when a reply finishes or you send a message.',
   fieldPrompt: 'Continuation prompt',
-  fieldPromptHint: 'The text sent to the model after a truncation. Leave empty for the built-in default ("resume from where it stopped…").',
-  fieldPromptPlaceholder: 'Empty = built-in default',
-  fieldPromptDefault: 'Currently using the built-in default text',
-  fieldPromptCustom: 'Currently using a custom text',
+  fieldPromptHint: 'Leave blank to use the built-in prompt.',
+  fieldPromptPlaceholder: 'Continue from where the reply stopped…',
+  fieldPromptDefault: 'Using the default prompt',
+  fieldPromptCustom: 'Using a custom prompt',
   suffixTimes: '×',
   suffixMs: 'ms',
   save: 'Save',
   revert: 'Discard',
   saving: 'Saving…',
-  saved: 'Saved ✓',
+  saved: 'Saved',
   saveFailed: 'Save failed',
   saveFailedHint: 'The host rejected the write. The plugin already re-read the config and retried once; refresh and try again if it persists.',
-  dirtyHint: 'Unsaved changes',
-  hostStale: 'The host half is still the old build (kernel not restarted): the override rules, continuation extras and observation panel render, but saving has no effect and the stats route returns 404.',
-  groupBackoff: 'Backoff & budget',
-  backoffEmpty: 'Zero retries: no waiting at all.',
-  backoffBudget: (best, worst, n) => `Budget: ${n} retries wait ${best}–${worst} in total (jitter range)`,
-  backoffSeq: (seq, n) => `Curve: ${seq} (${n} steps)`,
-  backoffHint: (p) => `Doubles each time, capped at Max backoff; jitter adds ±${p}% per step.`,
-  groupOverrides: 'Per provider / model policy',
-  overridesHint: 'First matching rule wins: provider / model accept * wildcards; empty or * = any. Empty numbers inherit the global values above. Model matching depends on the latest request metadata the host has seen.',
-  overridesNone: 'No override rules: every provider uses the global values above.',
+  dirtyHint: 'Unsaved',
+  hostStale: 'Restart the DSH kernel before saving settings.',
+  groupBackoff: 'Retry delays',
+  previewCount: (n) => `First ${n} retries`,
+  backoffEmpty: 'Zero retries. No waiting time.',
+  backoffBudget: (duration, n) => `${n} retries · ${duration} total`,
+  backoffSeq: (seq, n) => `Delays for ${n} retries are ${seq}`,
+  backoffHint: (p) => p ? `Delays double with ±${p}% jitter up to the maximum delay.` : 'Delays double up to the maximum delay.',
+  groupOverrides: 'Provider and model rules',
+  providerLabel: 'Provider',
+  modelLabel: 'Model',
+  overridesHint: 'The first matching rule applies. Use * for any name. Blank values inherit global settings.',
+  overridesNone: 'All providers and models use the global settings.',
   overrideProviderPlaceholder: 'e.g. jyld2 or *',
   overrideModelPlaceholder: 'e.g. qwen3.8-flash or *',
-  overrideAdd: '+ Add a rule',
+  overrideAdd: 'Add rule',
   overrideRemove: 'Delete',
-  overrideShortRetries: 'retries',
-  overrideShortInitial: 'initial',
-  overrideShortMax: 'cap',
-  overrideShortJitter: 'jitter%',
-  groupStats: 'Retry activity (lifetime / this process)',
-  statsRefresh: '↻ Refresh',
+  overrideShortRetries: 'Retries',
+  overrideShortInitial: 'Initial (ms)',
+  overrideShortMax: 'Max (ms)',
+  overrideShortJitter: 'Jitter (%)',
+  groupStats: 'Retry statistics',
+  statsRefresh: 'Refresh',
   statsLoading: 'Loading…',
-  statsUnavailable: (msg) => `Host data unavailable: ${msg}. The host half registers these routes only after a kernel restart.`,
-  statsRetries: 'Retried failures',
-  statsContinues: 'Auto-continues',
-  statsCapped: 'Hit the cap',
-  statsSkipped: 'Yielded to user',
+  statsUnavailable: (msg) => `Could not load retry activity. Try refreshing. ${msg}`,
+  statsRetries: 'Retries',
+  statsContinues: 'Resume',
+  statsCapped: 'At limit',
+  statsSkipped: 'Skipped',
   statsByCode: 'By error code',
   statsByProvider: 'By provider',
-  statsRecent: 'Recent events (across processes)',
-  statsInProcess: (n) => `this process: ${n}`,
-  statsLifetimeNote: 'Lifetime comes from events.jsonl (512 KB cap; oldest records drop past it)',
+  statsRecent: 'Recent activity',
+  statsInProcess: 'This run',
+  statsTotal: 'Total',
+  statsLifetimeNote: 'Totals cover up to 512 KB of recent events.',
   statsEmpty: 'No events yet',
-  statsStale: 'The host half is not reloaded yet (kernel not restarted): the stats route is not registered. Restart and this panel fills up.',
+  statsStale: 'Restart the DSH kernel to view retry activity.',
   statsKindRetry: 'retry',
-  statsKindContinue: 'continue',
+  statsKindContinue: 'Resume',
   statsKindCap: 'cap',
   statsKindSkip: 'skip',
   statsUptime: (mins) => {
@@ -427,17 +428,17 @@ const EN = {
     if (m < 1440) return `up ${Math.floor(m / 60)}h ${m % 60}m`
     return `up ${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`
   },
-  statsModels: 'Live session models (what the override rules match)',
+  statsModels: 'Active models',
   statsDiag: (tag) => `host build ${tag}`,
   statsLogTail: 'Show log tail',
   statsLogHide: 'Hide log',
   statsLogEmpty: '(no log yet)',
-  continueOnError: 'Continue after retries are exhausted',
-  continueOnErrorHint: 'Once the request has used up all retries, a transient failure (timeout / transport / server / stream break / empty response) also gets one continuation round; deterministic failures (params, content, credentials) do not.',
+  continueOnError: 'Continue after retries',
+  continueOnErrorHint: 'Only for temporary errors, such as a timeout.',
   fieldPromptTemplate: 'Prompt template',
-  promptTemplateHint: 'Picking a template only fills the text box below — you can still edit it. "Built-in default" clears the box.',
+  promptTemplateHint: 'Edit the text below or select the default to clear it.',
   promptTemplatePick: 'Insert template…',
-  fieldPromptTemplateState: (name) => `Template: ${name}`,
+  fieldPromptTemplateState: (name) => `Using ${name}`,
 
   // —— error-code groups and per-code descriptions (previously hardcoded Chinese) ——
   catLabel: {
@@ -513,7 +514,24 @@ const useL = () => {
 
 const CSS = [
   // 卡片最底下那条分隔线已去掉（2026-10-05 用户诉求）；宿主自己的分区已经提供了边界。
-  '.dlr-card{padding:0 0 20px;display:flex;flex-direction:column;gap:16px}',
+  '.dlr-card{',
+    '--dlr-bg:var(--dsw-alias-bg-layer-2,#fff);',
+    '--dlr-ink:var(--dsw-alias-label-primary,#0f1115);',
+    '--dlr-sub:var(--dsw-alias-label-secondary,#61666b);',
+    '--dlr-line:var(--dsw-alias-border-l2,#e4e7ec);',
+    '--dlr-blue:var(--dsw-alias-state-business-primary,#4176e6);',
+    '--dlr-accent:color-mix(in srgb,var(--dlr-blue) 83%,var(--dlr-ink));',
+    '--dlr-soft:color-mix(in srgb,var(--dlr-blue) 8%,var(--dlr-bg));',
+    '--dlr-inverse:var(--dsw-alias-label-primary-foreground,#fff);',
+    '--dlr-fill:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08));',
+    '--dlr-warn:color-mix(in srgb,var(--dsw-alias-state-warn-label,#ba741c) 72%,var(--dlr-ink));',
+    '--dlr-error:var(--dsw-alias-state-error-primary,#c84242);',
+    'container:retry / inline-size;min-width:0;color:var(--dlr-ink);font-family:var(--dsw-font-family,inherit);font-variant-numeric:tabular-nums;line-height:1.5;padding-bottom:16px;display:flex;flex-direction:column',
+  '}',
+  '.dlr-card *{box-sizing:border-box}',
+  '.dlr-card :is(input,button,select,textarea){font-family:inherit;font-variant-numeric:inherit;scroll-margin-top:110px}',
+  '.dlr-card button{touch-action:manipulation}',
+  '.dlr-card :is(button,input,textarea,select):focus-visible{outline:2px solid var(--dlr-blue);outline-offset:1px}',
   // 顶栏吸顶（2026-10-05）：保存/撤销在标题行右侧，整条顶栏 sticky 在滚动容器顶部。
   // 卡片高约 2400px，滚到中段时底部按钮早已不可见——这是用户提的诉求。
   //
@@ -523,7 +541,7 @@ const CSS = [
   // 那条 24px 的缝改由下面 scroll-state 查询在**吸住时**补一块同色背景带盖住，静止时不画任何东西。
   // 顶栏与内容之间的分隔线：用 box-shadow 画，不占高度——加 border 会让顶栏高 1px、
   // 吸住瞬间抖一下（用户对位移很敏感）。这条线常驻，吸顶时也靠它跟滚上来的内容分开。
-  '.dlr-head{position:sticky;top:0;z-index:3;display:flex;flex-direction:column;gap:6px;padding:14px 0 12px;background:var(--dsw-alias-bg-base,#fff);box-shadow:0 1px 0 0 var(--dsw-alias-border-l2)}',
+  '.dlr-head{position:sticky;top:0;z-index:3;padding:12px 3px 10px;background:var(--dlr-bg);box-shadow:0 1px var(--dlr-line)}',
   // 真正吸住时（JS 置 data-stuck=1）再补一块同色背景带，盖住宿主 24px 内边距造成的那条缝；
   // 未吸住时不画那条带，静止态与原来一致（分隔线仍在）。
   // 吸住时补缝（2026-10-29 重做）。上一版有两个错：
@@ -532,169 +550,183 @@ const CSS = [
   //  ② box-shadow 补缝高度受元素自身高度限制、偏移写死 24px，缝宽不是正好 24px 就漏。
   // 现在：判定改成「滚动位置在变、顶栏在视口里的位置不变 ⇒ 已吸住」（不依赖任何 padding 数值），
   //       补缝改用伪元素向上铺 200px（多出的部分被滚动容器裁掉，可见的正好是顶栏上方那段缝）。
-  '.dlr-head::before{content:"";position:absolute;left:0;right:0;bottom:100%;height:200px;background:var(--dsw-alias-bg-base,#fff);pointer-events:none;display:none}',
+  '.dlr-head::before{content:"";position:absolute;left:0;right:0;bottom:100%;height:200px;background:var(--dlr-bg);pointer-events:none;display:none}',
   '.dlr-head[data-stuck="1"]::before{display:block}',
-  // 顶栏两层：上层「标题 + 右列控件」，下层「一行短描述 + 状态行」。
-  // 右列 .dlr-headCtl 就是**两排**：总开关在上、保存控件在下（用户明确要的排法）。
-  // 描述已压到一行，不会再插进两排按钮中间。
-  '.dlr-headTop{display:flex;align-items:flex-start;gap:12px}',
-  '.dlr-headText{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}',
-  '.dlr-headCtl{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:8px}',
-  '.dlr-headActions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}',
-  '.dlr-titleRow{display:flex;align-items:center;gap:8px}',
-  // 标题显式深色（先给非 light-dark 浏览器一个纯深色回退）；字号提到 16 加粗
-  '.dlr-title{color:#101418;color:light-dark(#0f1216,#eef1f4);font-size:16px;line-height:24px;font-weight:700}',
-  '.dlr-badge{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 10px;border-radius:999px;font-size:12px;line-height:20px;white-space:nowrap}',
-  '.dlr-badge i{width:6px;height:6px;border-radius:50%;flex:none}',
-  '.dlr-badge.on{background:rgba(46,158,91,.14);color:var(--dsw-alias-state-success,#2e9e5b)}',
-  '.dlr-badge.on i{background:var(--dsw-alias-state-success,#2e9e5b)}',
-  '.dlr-badge.off{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-tertiary)}',
-  '.dlr-badge.off i{background:var(--dsw-alias-label-caption)}',
-  '.dlr-desc{color:#24292f;color:light-dark(#24292f,#ccd3da);font-size:13px;line-height:19px}',
-  // 状态行：左摘要可截断、右保存状态不换行 ⇒ 顶栏高度恒定，失败/成功都不会撑开布局
-  '.dlr-statusRow{display:flex;align-items:center;gap:10px;min-width:0}',
-  '.dlr-status{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-caption);font-size:12px;line-height:17px}',
-  '.dlr-saveMsg{flex:none;display:flex;align-items:center;gap:8px;white-space:nowrap;font-size:12px;line-height:17px}',
-  '.dlr-switch{width:44px;height:26px;flex:none;background:var(--dsw-alias-interactive-bg-hover);border:none;border-radius:999px;position:relative;cursor:pointer;transition:background .15s;padding:0;margin-top:2px}',
-  '.dlr-switch[aria-checked=true]{background:var(--dsw-alias-state-business-primary)}',
-  '.dlr-switch:disabled{opacity:.5;cursor:default}',
-  '.dlr-knob{position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.35);transition:transform .15s}',
-  '.dlr-switch[aria-checked=true] .dlr-knob{transform:translateX(18px)}',
-
-  '.dlr-body{display:flex;flex-direction:column;gap:12px}',
-  // 「按块分类」（2026-10-05）：一个主题一个 .dlr-block（统一边框/圆角/内边距），
-  // 块头 = 标题 + 右侧操作，块体 = 内容。此前字段、错误码、覆盖规则、退避曲线全挤在
-  // 同一个 .dlr-section 里，彼此没有视觉边界；分块后所有块左边界与间距一致，才对得齐。
-  // contain 从卡片挪到各块：卡片自己要当吸顶顶栏的容器（顶栏是卡片直接子元素），
-  // 祖先上的 contain:paint 有把 sticky 的参照物变成自身盒子的风险；放到块上既保留
-  // 「隔离布局/绘制」的收益（当初实测：卡片无 contain 时滚动超标帧 15 → 47~58），
-  // 又不会碰到顶栏。块内部是 flex+gap，不靠外边距折叠，隔离后无副作用。
-  '.dlr-block{display:flex;flex-direction:column;gap:12px;padding:14px 16px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;contain:layout paint}',
-  '.dlr-blockHead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}',
-  // 块头里的操作控件（刷新/开关/打开日志）统一靠右，标题永远贴左边界
-  '.dlr-blockHead .dlr-miniBtn,.dlr-blockHead .dlr-switch{margin-left:auto}',
-  '.dlr-blockNote{color:var(--dsw-alias-label-caption);font-size:12px;line-height:17px}',
-  '.dlr-blockBody{display:flex;flex-direction:column;gap:12px}',
-  '.dlr-disabled{opacity:.55;pointer-events:none}',
-  '.dlr-switchRow{display:flex;align-items:flex-start;gap:10px}',
-  '.dlr-switchText{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}',
-  '.dlr-note{color:var(--dsw-alias-label-caption);font-size:12px;line-height:17px}',
-  '.dlr-groupTitle{color:#14181d;color:light-dark(#14181d,#e2e7ec);font-size:13px;font-weight:600;letter-spacing:.4px}',
-  '.dlr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px}',
-  '.dlr-cell{display:flex;flex-direction:column;gap:4px;padding:12px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;transition:border-color .12s}',
-  '.dlr-cell.dirty{border-color:var(--dsw-alias-state-business-primary)}',
-  '.dlr-cellHead{display:flex;align-items:baseline;justify-content:space-between;gap:6px}',
-  '.dlr-cellLabel{color:var(--dsw-alias-label-primary);font-size:13px;line-height:19px}',
-  '.dlr-cellSuffix{color:var(--dsw-alias-label-caption);font-size:12px}',
-  '.dlr-cellHint{color:var(--dsw-alias-label-caption);font-size:12px;line-height:17px}',
-  '.dlr-input{width:100%;box-sizing:border-box;height:32px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-size:13px;outline:none}',
-  '.dlr-input:focus{border-color:var(--dsw-alias-state-business-primary)}',
-  '.dlr-input:disabled{opacity:.5}',
-  // 多行文本框（续写提示词）：继承 .dlr-input 的配色，只改高度与内边距
-  '.dlr-textarea{width:100%;box-sizing:border-box;min-height:72px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-size:13px;line-height:19px;font-family:inherit;resize:vertical;outline:none}',
-  '.dlr-textarea:focus{border-color:var(--dsw-alias-state-business-primary)}',
-  '.dlr-textarea:disabled{opacity:.5}',
-
-  '.dlr-chipsWrap{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px}',
-  '.dlr-chipOuter{display:flex;flex-direction:column;gap:6px}',
-  '.dlr-addRow{display:flex;gap:6px;align-items:center;max-width:420px}',
-  '.dlr-addRow .dlr-input{flex:1;min-width:0}',
-  '.dlr-addBtn{flex:none;height:32px;padding:0 14px;border:none;border-radius:6px;cursor:pointer;background:var(--dsw-alias-state-business-primary);color:#fff;font-size:13px}',
-  '.dlr-addBtn:disabled{opacity:.5;cursor:default}',
-  '.dlr-addWarn{color:var(--dsw-alias-label-critical, #d05a5a)}',
-  '.dlr-addBtn:not(:disabled):hover{filter:brightness(1.08)}',
-  '.dlr-chipHint{color:var(--dsw-alias-label-caption);font-size:12px;line-height:17px}',
+  // 标题对齐开关，策略摘要对齐保存按钮。保存状态始终留在第二排。
+  '.dlr-headTop{display:flex;gap:12px}',
+  '.dlr-headText,.dlr-headCtl{display:grid;grid-template-rows:28px 30px;align-items:center;gap:4px}',
+  '.dlr-headText{flex:1;min-width:0;grid-template-columns:minmax(0,1fr)}',
+  '.dlr-headCtl{flex:none;justify-items:end}',
+  '.dlr-headActions{display:flex;align-items:center;gap:6px}',
+  '.dlr-title{display:flex;align-items:center;gap:9px;margin:0;color:var(--dlr-ink);font-size:18px;line-height:28px;font-weight:650}',
+  '.dlr-title svg{color:var(--dlr-blue);flex:none}',
+  '.dlr-statusRow{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;color:var(--dlr-sub)}',
+  '.dlr-status{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+  '.dlr-saveMsg{flex:none;font-size:12px;white-space:nowrap}',
+  '.dlr-switch{position:relative;width:36px;height:20px;flex:none;padding:2px;border:none;border-radius:999px;corner-shape:round;background:var(--dsw-alias-border-l3,#ddd);cursor:pointer}',
+  '.dlr-switch[aria-checked=true]{background:var(--dlr-blue)}',
+  '.dlr-switch:enabled:hover{box-shadow:0 0 0 3px var(--dlr-soft)}',
+  '.dlr-switch:disabled{cursor:default}',
+  '.dlr-knob{display:block;width:16px;height:16px;border-radius:50%;corner-shape:round;background:var(--dsw-alias-switch-thumb,#fff);transition:transform .12s ease}',
+  '.dlr-switch[aria-checked=true] .dlr-knob{transform:translateX(16px);background:var(--dlr-inverse)}',
+  '.dlr-body{display:flex;flex-direction:column}',
+  // 将绘制限制在各分区，避免改变顶栏的吸顶参照物。
+  '.dlr-block{display:flex;flex-direction:column;min-width:0;gap:12px;padding:18px 3px;contain:layout paint;border-top:1px solid var(--dlr-line)}',
+  '.dlr-behavior{border-top:0}',
+  '.dlr-blockHead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}',
+  '.dlr-blockBody{display:flex;flex-direction:column;gap:16px}',
+  '.dlr-disabled{opacity:.56;pointer-events:none}',
+  '.dlr-disabled .dlr-disabled{opacity:1}',
+  '.dlr-switchRow{display:flex;align-items:center;flex-direction:row-reverse;gap:14px}',
+  '.dlr-switchText{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}',
+  '.dlr-note,.dlr-cellHint,.dlr-chipHint{color:var(--dlr-sub);font-size:12px;line-height:18px;overflow-wrap:anywhere}',
+  '.dlr-groupTitle,.dlr-cellLabel{color:var(--dlr-ink);font-size:13px;line-height:20px;font-weight:500}',
+  '.dlr-blockHead .dlr-groupTitle{margin:0;font-size:15px;font-weight:600}',
+  '.dlr-cell{display:flex;flex-direction:column;min-width:0;gap:6px}',
+  '.dlr-number{display:grid;grid-template-columns:minmax(0,1fr) 122px;align-items:center;gap:12px}',
+  '.dlr-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px 18px}',
+  '.dlr-grid .dlr-number{display:flex;align-items:stretch;gap:6px}',
+  '.dlr-behavior .dlr-control{height:36px}',
+  '.dlr-control,.dlr-input,.dlr-textarea{width:100%;border:.5px solid var(--dsw-alias-border-l4,var(--dlr-line));border-radius:var(--dsw-radius-md,9px);background:var(--dsw-alias-bg-layer-1,var(--dlr-bg));color:var(--dlr-ink);font-size:13px}',
+  '.dlr-input{height:32px;min-width:0;padding:0 9px}',
+  '.dlr-control{display:flex;align-items:center;gap:6px;min-width:0;height:34px;padding:0 10px;border:1px solid var(--dsw-alias-border-l3,var(--dlr-line));border-radius:8px}',
+  '.dlr-control .dlr-input{border:0;padding:0;flex:1;background:transparent;border-radius:0;height:100%;font-size:14px;font-weight:550}',
+  '.dlr-control .dlr-input:focus-visible{outline:none}',
+  '.dlr-cellSuffix{font-size:12px;color:var(--dlr-sub);white-space:nowrap}',
+  '.dlr-cell.dirty .dlr-control,.dlr-cell.dirty .dlr-textarea{border-color:var(--dlr-blue)}',
+  '.dlr-control:hover{border-color:color-mix(in srgb,var(--dlr-sub) 48%,transparent)}',
+  '.dlr-control:focus-within{border-color:var(--dlr-blue);box-shadow:0 0 0 3px var(--dlr-soft)}',
+  '.dlr-promptHead{display:flex;align-items:center;justify-content:space-between;gap:8px}',
+  '.dlr-promptHead select{width:auto;max-width:55%}',
+  '.dlr-textarea{min-height:78px;line-height:20px;padding:8px 10px;resize:vertical}',
+  '.dlr-chipsWrap,.dlr-chipOuter,.dlr-chipGroup{display:flex;flex-direction:column;gap:10px}',
+  '.dlr-chipsWrap{gap:15px}',
+  '.dlr-addRow{display:flex;gap:8px;align-items:center}',
+  '.dlr-addRow .dlr-input{flex:1}',
+  '.dlr-addBtn,.dlr-saveBtn,.dlr-revertBtn,.dlr-miniBtn,.dlr-ovDel{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:30px;padding:0 12px;border:1px solid var(--dlr-line);border-radius:8px;background:var(--dlr-bg);color:var(--dlr-ink);font-size:13px;cursor:pointer;white-space:nowrap}',
+  '.dlr-saveBtn{min-width:74px;padding:0 10px}',
+  '.dlr-saveBtn,.dlr-addRow .dlr-addBtn{background:var(--dlr-accent);border-color:transparent;color:var(--dlr-inverse);font-weight:500}',
+  '.dlr-addRow .dlr-addBtn{height:34px}',
+  '.dlr-addBtn:disabled,.dlr-saveBtn:disabled,.dlr-revertBtn:disabled{background:var(--dlr-fill);border-color:transparent;color:var(--dlr-sub);cursor:default}',
+  '.dlr-headActions .dlr-saveBtn:disabled{color:var(--dlr-accent);background:var(--dlr-soft)}',
+  '.dlr-saveBtn:enabled:hover,.dlr-addRow .dlr-addBtn:enabled:hover{background:color-mix(in srgb,var(--dlr-accent) 85%,var(--dlr-ink))}',
+  '.dlr-addWarn,.dlr-fail{color:var(--dlr-error)}',
   '.dlr-chips{display:flex;flex-wrap:wrap;gap:6px}',
-  '.dlr-chipGroup{display:flex;flex-direction:column;gap:6px}',
-  '.dlr-chipGroupLabel{display:flex;align-items:baseline;gap:6px;color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:600}',
-  '.dlr-chipGroupLabel em{color:var(--dsw-alias-label-caption);font-size:11px;font-weight:400;font-style:normal}',
-  '.dlr-chipGroupLabel b{min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--dsw-alias-state-business-primary);color:#fff;font-size:10px;line-height:16px;text-align:center;font-weight:600}',
-  '.dlr-chip{height:27px;padding:0 12px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer;transition:all .12s;line-height:25px}',
-  '.dlr-chip:hover:not(:disabled){border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-state-business-primary)}',
-  '.dlr-chip.on{background:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary);color:#fff}',
-  '.dlr-chip.unknown{border-style:dashed;border-color:var(--dsw-alias-state-warn,#c78421);color:var(--dsw-alias-state-warn,#c78421)}',
-  '.dlr-chip.unknown.on{background:var(--dsw-alias-state-warn,#c78421);border-color:var(--dsw-alias-state-warn,#c78421);color:#fff}',
-  '.dlr-chip.warn{border-color:rgba(199,132,33,.45);color:var(--dsw-alias-state-warn,#c78421)}',
-  '.dlr-chip.warn.on{background:var(--dsw-alias-state-warn,#c78421);border-color:var(--dsw-alias-state-warn,#c78421);color:#fff}',
-  '.dlr-chip:disabled{opacity:.45;cursor:default}',
-  '.dlr-chipMeta{display:flex;align-items:center;gap:10px;color:var(--dsw-alias-label-caption);font-size:12px}',
-  '.dlr-chipClear{height:auto;padding:0;border:none;background:transparent;color:var(--dsw-alias-state-danger,#d54545);font-size:12px;cursor:pointer}',
+  '.dlr-chips:empty{display:none}',
+  '.dlr-chipGroup{gap:7px}',
+  '.dlr-chipGroupLabel{display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 8px;font-size:13px;font-weight:550}',
+  '.dlr-chipGroupLabel > span{color:var(--dlr-sub);font-size:12px;font-weight:400;margin-left:-4px}',
+  '.dlr-chipGroupLabel em{color:var(--dlr-sub);font-size:12px;font-weight:400;font-style:normal}',
+  '.dlr-chip{position:relative;display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%;min-height:27px;padding:3px 8px;border:1px solid transparent;border-radius:6px;background:var(--dlr-fill);color:var(--dlr-sub);cursor:pointer}',
+  '.dlr-chip input{position:absolute;inset:0;margin:0;width:100%;height:100%;opacity:0;cursor:inherit}',
+  '.dlr-chip code{font-family:inherit;font-size:12px;line-height:18px;overflow-wrap:anywhere}',
+  '.dlr-chip:has(:checked){color:var(--dlr-accent);background:var(--dlr-soft);border-color:color-mix(in srgb,var(--dlr-blue) 33%,transparent)}',
+  '.dlr-chip:has(:checked)::before{content:"";flex:none;width:8px;height:4px;border:solid currentColor;border-width:0 0 1.6px 1.6px;transform:translateY(-1px) rotate(-45deg)}',
+  '.dlr-chip.warn:has(:checked){color:var(--dlr-warn);border-color:currentColor;background:color-mix(in srgb,var(--dlr-warn) 7%,transparent)}',
+  '.dlr-chip:hover{border-color:currentColor}',
+  '.dlr-chip:has(:focus-visible){outline:2px solid var(--dlr-blue);outline-offset:1px}',
+  '.dlr-chipMeta{display:flex;align-items:center;gap:10px;color:var(--dlr-sub);font-size:12px}',
+  '.dlr-chipClear{padding:1px 2px;border:none;background:transparent;color:var(--dlr-accent);font-size:12px;cursor:pointer}',
   '.dlr-chipClear:hover{text-decoration:underline}',
-
-  '.dlr-logPath{color:var(--dsw-alias-label-caption);font-size:12px;line-height:17px;font-family:ui-monospace,Consolas,monospace;word-break:break-all}',
-  '.dlr-saveBtn{height:30px;padding:0 18px;border:none;border-radius:6px;background:var(--dsw-alias-state-business-primary);color:#fff;font-size:13px;cursor:pointer}',
-  '.dlr-saveBtn:disabled{opacity:.5;cursor:default}',
-  '.dlr-revertBtn{height:30px;padding:0 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font-size:13px;cursor:pointer}',
-  '.dlr-ok{color:var(--dsw-alias-state-success,#2e9e5b);font-size:13px}',
-  '.dlr-fail{color:var(--dsw-alias-state-danger,#d54545);font-size:13px}',
-  '.dlr-dirtyHint{color:var(--dsw-alias-state-business-primary);font-size:12px}',
-  '.dlr-vizBox{display:flex;flex-direction:column;gap:6px;margin-top:6px}',
-  '.dlr-curve{display:block;width:100%;height:auto}',
-  '.dlr-curveArea{fill:rgba(75,123,236,.14);stroke:none}',
-  '.dlr-curveLine{fill:none;stroke:#3867d6;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}',
-  '.dlr-curveDot{fill:#3867d6}',
-  '.dlr-curveCap{stroke:var(--dsw-alias-label-secondary,#8a8a8a);stroke-width:1;stroke-dasharray:3 3;opacity:.6}',
-  '.dlr-curveAxis{fill:var(--dsw-alias-label-secondary,#8a8a8a);font-size:9px;font-variant-numeric:tabular-nums}',
-  '.dlr-ovBox{display:flex;flex-direction:column;gap:6px}',
-  '.dlr-ovRow{display:flex;gap:6px;align-items:center;flex-wrap:wrap}',
-  '.dlr-ovRow .dlr-input{flex:1 1 110px;min-width:88px}',
-  '.dlr-ovRow .dlr-ovNum{flex:0 0 72px;width:72px;min-width:72px}',
-  '.dlr-ovDel{background:transparent;border:1px solid var(--dsw-alias-border-secondary,rgba(0,0,0,.15));color:inherit;border-radius:6px;padding:3px 8px;cursor:pointer;font-size:12px}',
-  '.dlr-ovDel:disabled{opacity:.5;cursor:default}',
-  '.dlr-ovDel:not(:disabled):hover{border-color:var(--dsw-alias-label-critical,#d05a5a);color:var(--dsw-alias-label-critical,#d05a5a)}',
-  // —— 重试观测面板（2026-10-05 UI 优化）——
-  // 面板整体就是一个 .dlr-block（与上面各块同一套边框/内边距/左边界），块头右侧是操作按钮。
-  '.dlr-miniBtn{flex:none;background:transparent;border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);border-radius:6px;padding:3px 10px;cursor:pointer;font-size:12px;transition:border-color .12s,color .12s}',
-  '.dlr-miniBtn:hover{border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-state-business-primary)}',
-  '.dlr-statsGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:8px}',
-  '.dlr-statCell{display:flex;flex-direction:column;align-items:center;text-align:center;gap:2px;padding:9px 11px;border-radius:8px;background:var(--dsw-alias-fill-secondary,rgba(0,0,0,.04))}',
-  '.dlr-statVal{font-size:19px;line-height:24px;font-weight:600;font-variant-numeric:tabular-nums}',
-  '.dlr-statLabel{font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary,#8a8a8a)}',
-  '.dlr-statSub{font-size:10px;line-height:13px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#8a8a8a);opacity:.75}',
-  // 计数按语义上色：续写=业务蓝，触顶/让位=提醒色与弱化色
-  '.dlr-statCell.isInfo .dlr-statVal{color:var(--dsw-alias-state-business-primary)}',
-  '.dlr-statCell.isWarn .dlr-statVal{color:var(--dsw-alias-state-warn,#c78421)}',
-  '.dlr-statCell.isMuted .dlr-statVal{color:var(--dsw-alias-label-tertiary,#a8a8a8)}',
-  // 当前会话模型：一行长句改成可换行的 chip，长名省略号 + title 看全，双击可整段选中复制
-  '.dlr-modelBox{display:flex;flex-direction:column;gap:6px}',
-  '.dlr-modelChips{display:flex;flex-wrap:wrap;gap:6px}',
-  '.dlr-modelChip{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 8px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-fill-secondary,rgba(0,0,0,.04));font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:18px;user-select:all}',
-  '.dlr-modelChip.more{color:var(--dsw-alias-label-secondary);font-family:inherit}',
+  '.dlr-logPath{color:var(--dlr-sub);font-size:12px;line-height:18px;font-family:var(--ds-font-family-code,Consolas);overflow-wrap:anywhere}',
+  '.dlr-vizBox{display:flex;flex-direction:column;gap:10px;margin:4px 0;padding:12px 14px;border-radius:10px;background:color-mix(in srgb,var(--dlr-blue) 4%,var(--dlr-bg))}',
+  '.dlr-chartHead{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 12px}',
+  '.dlr-vizBox .dlr-groupTitle{font-weight:550}',
+  '.dlr-preview{font-size:12px;font-weight:400;color:var(--dlr-sub);margin-left:8px}',
+  '.dlr-budget{font-size:12px;font-weight:500;color:var(--dlr-accent)}',
+  '.dlr-plot{display:flex;gap:10px;color:var(--dlr-sub);font-size:11px;line-height:14px;margin:10px 7px 17px 0}',
+  '.dlr-y{display:flex;flex-direction:column;justify-content:space-between;text-align:right;margin:-7px 0}',
+  '.dlr-graph{flex:1;min-width:0;height:69px;overflow:visible;fill:currentColor;text-anchor:middle}',
+  '.dlr-graph path{stroke:var(--dlr-line);stroke-dasharray:3 3;vector-effect:non-scaling-stroke}',
+  '.dlr-graph polyline{fill:none;stroke:var(--dlr-blue);stroke-width:2;stroke-linejoin:round;vector-effect:non-scaling-stroke}',
+  '.dlr-graph circle{fill:var(--dlr-bg);stroke:var(--dlr-blue)}',
+  '.dlr-graph g:hover circle{fill:var(--dlr-blue);r:4px}',
+  '.dlr-ovBox{display:flex;flex-direction:column;gap:12px}',
+  '.dlr-ovRow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;align-items:end;gap:8px}',
+  '.dlr-ovRow + .dlr-ovRow{padding-top:12px;border-top:1px solid var(--dlr-line)}',
+  '.dlr-ovRow label{display:flex;flex-direction:column;gap:4px;font-size:12px;line-height:17px;color:var(--dlr-sub)}',
+  '.dlr-ovRow label:nth-child(-n+2){grid-column:span 2}',
+  '.dlr-ovDel{grid-column:5;grid-row:1;min-height:34px;font-size:12px;color:var(--dlr-sub)}',
+  '.dlr-ovDel:enabled:hover{border-color:var(--dlr-error);color:var(--dlr-error)}',
+  '.dlr-ovAdd{display:flex;gap:12px;align-items:center;flex-wrap:wrap}',
+  '.dlr-ovAdd .dlr-note{flex:1 1 220px}',
+  '.dlr-miniBtn{font-size:12px;min-height:28px;padding:0 10px}',
+  '.dlr-miniBtn:enabled:hover,.dlr-revertBtn:enabled:hover,.dlr-ovAdd .dlr-addBtn:enabled:hover{background:var(--dlr-fill);border-color:var(--dsw-alias-border-l4)}',
+  '.dlr-statsGrid{width:100%;table-layout:fixed;border-collapse:collapse;text-align:center;font-size:13px;line-height:18px}',
+  '.dlr-statsGrid th{color:var(--dlr-sub);font-size:12px;font-weight:400}',
+  '.dlr-statsGrid :is(th,td){padding:7px 2px;overflow-wrap:anywhere}',
+  '.dlr-statsGrid tr > :first-child{text-align:left;padding-left:0}',
+  '.dlr-statsGrid tbody tr{border-top:1px solid var(--dlr-line)}',
+  '.dlr-modelBox{display:flex;flex-direction:column;gap:5px}',
+  '.dlr-modelChips{display:flex;flex-wrap:wrap;gap:4px 16px}',
+  '.dlr-modelChip{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--ds-font-family-code,Consolas);font-size:12px;line-height:18px;user-select:all}',
+  '.dlr-modelChip.more{color:var(--dlr-sub);font-family:inherit}',
   '.dlr-statsCols{display:flex;gap:18px;flex-wrap:wrap}',
   '.dlr-statsCols > .dlr-statsCol{display:flex;flex-direction:column;gap:3px;min-width:160px;flex:1 1 200px}',
   // 列标题：不加 text-transform:uppercase —— 该属性只对拉丁字母生效，于是中文列标题
   // 「按错误码」与拉丁列标题「按 provider」渲染成两种样子（用户实测反馈「字体样式不同步」）；
   // letter-spacing 同理（中文会被逐字撑开）。两种语言统一按原样显示。
-  '.dlr-colTitle{color:var(--dsw-alias-label-caption);font-size:11px;line-height:15px}',
+  '.dlr-colTitle{color:var(--dlr-sub);font-size:12px;font-weight:550;line-height:18px;margin-bottom:4px}',
   // 占比条：行内绝对定位的浅色块，文字层压在它上面（各子元素 position:relative）
   '.dlr-barRow{position:relative;display:flex;align-items:center;gap:8px;padding:2px 6px;border-radius:4px;font-size:12px;line-height:18px;font-variant-numeric:tabular-nums}',
   '.dlr-barRow > *{position:relative}',
-  '.dlr-bar{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:var(--dsw-alias-state-business-primary);opacity:.12;pointer-events:none}',
+  '.dlr-bar{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:var(--dlr-fill);pointer-events:none}',
   '.dlr-barKey{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
   // 机器串（错误码 / provider/model）统一用同一套等宽栈：此前错误码走 <code> 的浏览器默认等宽、
   // provider/model 走正文字体，同一行里两种字形（用户实测反馈「字体样式不同步」）。
   // 与 .dlr-modelChip 用的是同一套 ui-monospace,Consolas,monospace。
-  '.dlr-barKey,.dlr-mono{font-family:ui-monospace,Consolas,monospace}',
+  '.dlr-barKey,.dlr-mono{font-family:var(--ds-font-family-code,Consolas)}',
   '.dlr-barVal{flex:none;color:var(--dsw-alias-label-secondary,#8a8a8a)}',
   // 最近记录：定宽网格对齐（时刻 | 类型 | 错误码 | provider/model | 退避），行间细分隔线。
   // 列宽必须**定宽**：每行是各自独立的 grid，用 auto/minmax 会因内容不同逐行错位
   // （实测「10-04 12:04」那行把后面所有列推右 40px）。时间列按跨天格式 MM-DD HH:MM 留宽。
   '.dlr-recent{display:flex;flex-direction:column;gap:1px}',
-  '.dlr-recentRow{display:grid;grid-template-columns:78px 62px 110px minmax(0,1fr) 46px;gap:8px;align-items:center;padding:3px 6px;border-radius:4px;font-size:12px;line-height:18px;font-variant-numeric:tabular-nums}',
+  '.dlr-recentRow{display:grid;grid-template-columns:74px 54px minmax(0,3fr) minmax(0,4fr) 45px;gap:8px;align-items:center;padding:6px 0;font-size:12px;line-height:18px}',
   '.dlr-recentRow + .dlr-recentRow{border-top:1px solid var(--dsw-alias-border-l2)}',
-  '.dlr-recentRow > span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-  '.dlr-kind{display:block;padding:0 7px;border-radius:999px;background:var(--dsw-alias-fill-secondary,rgba(0,0,0,.05));color:var(--dsw-alias-label-secondary);font-size:11px;line-height:17px;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-  '.dlr-kind.retry{background:rgba(199,132,33,.14);color:var(--dsw-alias-state-warn,#c78421)}',
-  '.dlr-kind.continue{background:rgba(59,130,246,.14);color:var(--dsw-alias-state-business-primary)}',
-  '.dlr-kind.cap{background:rgba(199,132,33,.14);color:var(--dsw-alias-state-warn,#c78421)}',
+  '.dlr-recentRow > *{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+  '.dlr-recentRow > .dlr-time:last-child{text-align:right}',
+  '.dlr-kind{color:var(--dlr-ink);font-size:12px;line-height:19px}',
   '.dlr-time{color:var(--dsw-alias-label-secondary,#8a8a8a)}',
   '.dlr-statsFoot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}',
-  '.dlr-logTail{max-height:220px;overflow:auto;overscroll-behavior:contain;contain:content;margin:0;padding:8px;border-radius:6px;background:var(--dsw-alias-fill-secondary,rgba(0,0,0,.04));font-family:ui-monospace,Consolas,monospace;font-size:11px;white-space:pre-wrap;word-break:break-all}',
+  '.dlr-logTail{max-height:220px;overflow:auto;overscroll-behavior:contain;contain:content;margin:0;padding:8px;border-radius:6px;background:var(--dlr-fill);font-family:var(--ds-font-family-code,Consolas);font-size:11px;white-space:pre-wrap;word-break:break-all}',
+  '@container retry (max-width:485px){',
+    '.dlr-number{grid-template-columns:minmax(0,1fr) 110px;column-gap:10px}',
+    '.dlr-recentRow{grid-template-columns:74px 54px minmax(0,1fr) 45px;gap:2px 7px}',
+    '.dlr-recentRow>:nth-child(4){grid-column:1/-1;grid-row:2;color:var(--dlr-sub)}',
+    '.dlr-recentRow>:last-child{grid-area:1/4}',
+    '.dlr-ovRow{grid-template-columns:repeat(4,minmax(0,1fr))}',
+    '.dlr-ovDel{grid-area:3/3/4/5;justify-self:end}',
+    '.dlr-statusRow{font-size:12px}',
+    '.dlr-title{font-size:16px;gap:6px}',
+    '.dlr-title svg{width:17px;height:17px}',
+    '.dlr-grid{column-gap:12px}',
+    '.dlr-saveBtn,.dlr-revertBtn{min-width:0;padding-inline:9px}',
+    '.dlr-saveBtn{min-width:68px}',
+    '.dlr-headTop{gap:6px}',
+  '}',
+  '@container retry (max-width:380px){',
+    '.dlr-number{grid-template-columns:minmax(0,1fr) 100px}',
+    '.dlr-ovRow{grid-template-columns:repeat(2,minmax(0,1fr))}',
+    '.dlr-ovDel{grid-area:auto;grid-column:2}',
+    '.dlr-headActions{gap:4px}',
+    '.dlr-title svg{display:none}',
+    '.dlr-revertBtn[aria-hidden=true]{display:none}',
+    '.dlr-headActions .dlr-saveBtn{min-width:64px}',
+    '.dlr-revertBtn,.dlr-saveBtn{font-size:12px;padding-inline:7px}',
+    '.dlr-statsGrid{table-layout:auto}',
+    '.dlr-statsGrid th{font-size:11px}',
+    '.dlr-statusRow:has(.dlr-saveMsg:not(:empty)) .dlr-status{display:none}',
+  '}',
+  '@media(prefers-reduced-motion:reduce){.dlr-knob{transition:none}}',
 ].join('')
 
 function ensureCss() {
   if (typeof document === 'undefined') return
-  if (document.querySelector('style[data-plugin-css=' + JSON.stringify(CSS_TAG) + ']')) return
+  const existing = document.querySelector('style[data-plugin-css=' + JSON.stringify(CSS_TAG) + ']')
+  if (existing) {
+    if (existing.textContent !== CSS) existing.textContent = CSS
+    return
+  }
   const tag = document.createElement('style')
   tag.dataset.plugin = PLUGIN_ID
   tag.dataset.pluginCss = CSS_TAG
@@ -719,86 +751,48 @@ function Switch({ checked, disabled, label, title, onClick }) {
   )
 }
 
-function Badge({ on, label }) {
-  return (
-    <span className={'dlr-badge ' + (on ? 'on' : 'off')}>
-      <i />
-      {label}
-    </span>
-  )
-}
-
 const clampNum = (n, min, max) => (Number.isFinite(n) ? Math.min(max ?? Infinity, Math.max(min, n)) : min)
 const clampInt = (n, min) => (Number.isFinite(n) ? Math.max(min, Math.floor(n)) : min)
 
 function NumberField({ label, hint, value, min, max, step, disabled, dirty, onChange, onEnter, suffix, float }) {
   return (
-    <div className={'dlr-cell' + (dirty ? ' dirty' : '')}>
-      <div className="dlr-cellHead">
-        <span className="dlr-cellLabel">{label}</span>
-        {suffix ? <span className="dlr-cellSuffix">{suffix}</span> : null}
-      </div>
-      <input
-        type="number"
-        className="dlr-input"
-        // 控件可访问名：label 是纯 span，不关联的话读屏只念「编辑框 N」
-        aria-label={label}
-        min={min}
-        max={float ? max : undefined}
-        step={step}
-        value={value}
-        disabled={disabled}
-        onChange={(e) => {
-          const n = Number(e.target.value)
-          // float=true 用于 jitterRatio 这类小数字段：保留小数并夹到 [min,max]；
-          // 此前统一 floor 会把 0.1 变成 0（bug fix）
-          onChange(float ? clampNum(n, min, max) : clampInt(n, min))
-        }}
-        onKeyDown={(e) => { if (e.key === 'Enter') onEnter() }}
-      />
-      <span className="dlr-cellHint">{hint}</span>
-    </div>
-  )
-}
-
-function PromptField({ label, hint, value, placeholder, disabled, dirty, onChange }) {
-  return (
-    <div className={'dlr-cell' + (dirty ? ' dirty' : '')}>
-      <div className="dlr-cellHead">
-        <span className="dlr-cellLabel">{label}</span>
-      </div>
-      <textarea
-        className="dlr-textarea"
-        aria-label={label}
-        value={value}
-        placeholder={placeholder}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.value)}
-      />
-      <span className="dlr-cellHint">{hint}</span>
-    </div>
+    <label className={'dlr-cell dlr-number' + (dirty ? ' dirty' : '')} title={hint}>
+      <span className="dlr-cellLabel">{label}</span>
+      <span className="dlr-control">
+        <input
+          type="number"
+          className="dlr-input"
+          aria-label={label}
+          aria-description={hint}
+          min={min}
+          max={float ? max : undefined}
+          step={step}
+          value={value}
+          disabled={disabled}
+          onChange={(e) => {
+            const n = Number(e.target.value)
+            // float=true 用于 jitterRatio 这类小数字段：保留小数并夹到 [min,max]；
+            // 此前统一 floor 会把 0.1 变成 0（bug fix）
+            onChange(float ? clampNum(n, min, max) : clampInt(n, min))
+          }}
+          onKeyDown={(e) => { if (e.key === 'Enter') onEnter() }}
+        />
+        {suffix && <span className="dlr-cellSuffix">{suffix}</span>}
+      </span>
+    </label>
   )
 }
 
 function Chip({ code, title, warn, unknown, on, disabled, onClick }) {
   return (
-    <button
-      type="button"
-      title={title}
-      // 选中态不能只靠 CSS class：读屏软件要靠 aria-pressed 才能念出「已按下/未按下」
-      aria-pressed={!!on}
-      className={
-        'dlr-chip' + (warn ? ' warn' : '') + (unknown ? ' unknown' : '') + (on ? ' on' : '')
-      }
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {code}
-    </button>
+    <label className={'dlr-chip' + (warn ? ' warn' : '') + (unknown ? ' unknown' : '')} title={title}>
+      <input type="checkbox" checked={on} disabled={disabled} onChange={onClick} />
+      <code translate="no">{code}</code>
+    </label>
   )
 }
 
-function CodeChips({ selected, disabled, onToggle, onClear, onAdd }) {
+function CodeChips({ selected, disabled, onToggle, onAdd, addMsg }) {
   const [input, setInput] = useState('')
   const commit = () => {
     const value = input.trim()
@@ -817,10 +811,7 @@ function CodeChips({ selected, disabled, onToggle, onClear, onAdd }) {
     <div className="dlr-chipsWrap">
       {(onAdd || custom.length > 0) && (
         <div className="dlr-chipGroup">
-          <span className="dlr-chipGroupLabel">
-            {L.codesCustom}
-            <em>{L.codesCustomHint}</em>
-          </span>
+          {custom.length > 0 && <span className="dlr-chipGroupLabel">{L.codesCustom}</span>}
           <div className="dlr-chips">
             {custom.map((code) => (
               <Chip key={code} code={code} title={L.codesCustomChip}
@@ -832,6 +823,7 @@ function CodeChips({ selected, disabled, onToggle, onClear, onAdd }) {
               <input
                 className="dlr-input"
                 value={input}
+                aria-label={L.codesCustom}
                 placeholder={L.codesAddPlaceholder}
                 spellCheck={false}
                 disabled={disabled}
@@ -853,6 +845,11 @@ function CodeChips({ selected, disabled, onToggle, onClear, onAdd }) {
               </button>
             </div>
           )}
+          {addMsg && (
+            <span role="status" className={'dlr-chipHint' + (addMsg.kind === 'bad' ? ' dlr-addWarn' : '')}>
+              {addMsg.kind === 'dup' ? L.codesAddDup(addMsg.code) : L.codesAddBad(addMsg.code)}
+            </span>
+          )}
         </div>
       )}
       {CODE_CATEGORIES.map((cat) => {
@@ -866,8 +863,8 @@ function CodeChips({ selected, disabled, onToggle, onClear, onAdd }) {
           <div className="dlr-chipGroup" key={cat}>
             <span className="dlr-chipGroupLabel">
               {L.catLabel[cat] || cat}
+              {picked.length > 0 && <span>({picked.length})</span>}
               {L.catNote[cat] ? <em>{L.catNote[cat]}</em> : null}
-              {picked.length > 0 ? <b>{picked.length}</b> : null}
             </span>
             <div className="dlr-chips">
               {picked.map(chip)}
@@ -876,14 +873,6 @@ function CodeChips({ selected, disabled, onToggle, onClear, onAdd }) {
           </div>
         )
       })}
-      <div className="dlr-chipMeta">
-        <span>{selected.length === 0 ? L.codesNone : L.codesCount(selected.length)}</span>
-        {selected.length > 0 && (
-          <button type="button" className="dlr-chipClear" disabled={disabled} onClick={onClear}>
-            {L.codesClear}
-          </button>
-        )}
-      </div>
     </div>
   )
 }
@@ -1023,23 +1012,28 @@ const promptStateLabel = (L, text) => {
 }
 
 /**
- * 退避曲线 + 等待预算：横轴是第几次重试，纵轴是这一档的等待时长。
+ * 重试间隔和等待预算。每个点代表一次重试前的等待时长。
  * 口径与宿主/官方重试链一致：delay 从 initialDelayMs 起每次 ×2，到 maxDelayMs 封顶；
- * 抖动不改变曲线点，只在预算里给出 ±jitter 的区间。
+ * 折线按基础间隔绘制，预算包含抖动范围。
  */
 function BackoffViz({ maxRetries, initialDelayMs, maxDelayMs, jitterRatio }) {
   const L = useL()
-  const steps = []
-  const rounds = Math.max(0, Math.min(Math.floor(Number(maxRetries) || 0), 12))
+  const rounds = Math.max(0, Math.floor(Number(maxRetries) || 0))
   let delay = Math.max(1, Number(initialDelayMs) || 1)
   const capMs = Math.max(1, Number(maxDelayMs) || 1)
-  for (let i = 0; i < rounds; i += 1) {
-    const wait = Math.min(delay, capMs)
-    steps.push(wait)
-    delay = Math.min(wait * 2, capMs)
-  }
-  const total = steps.reduce((a, b) => a + b, 0)
   const jitter = Math.max(0, Math.min(1, Number(jitterRatio) || 0))
+  // 图表只画前 12 次，预算包含全部重试。封顶后的各档等待相同，合并计算。
+  const steps = Array(Math.min(rounds, 12)).fill(capMs)
+  let total = 0
+  let upper = 0
+  let i = 0
+  for (; i < rounds && delay < capMs; i += 1) {
+    if (i < steps.length) steps[i] = delay
+    total += delay
+    upper += Math.min(delay * (1 + jitter), capMs)
+    delay *= 2
+  }
+  const capped = (rounds - i) * capMs
   if (steps.length === 0) {
     return (
       <div className="dlr-vizBox">
@@ -1048,47 +1042,39 @@ function BackoffViz({ maxRetries, initialDelayMs, maxDelayMs, jitterRatio }) {
       </div>
     )
   }
-  // 曲线含原点（第 0 次 = 不等待），形状才是「指数爬升到封顶」而不是一串柱子
-  const series = [0, ...steps]
-  const maxV = Math.max(capMs, ...steps, 1)
-  // 宽高比贴合卡片实际宽度（~600px）：320:96 配合 max-height 会被 letterbox 成
-  // 居中一小条、两侧各留 ~100px 空白；640:112 整行铺开，无侧边留白。
-  const W = 640
-  const H = 112
-  const padL = 34
-  const padR = 10
-  const padT = 10
-  const padB = 18
-  const plotW = W - padL - padR
-  const plotH = H - padT - padB
-  const px = (i) => padL + (series.length <= 1 ? 0 : (i / (series.length - 1)) * plotW)
-  const py = (v) => padT + plotH - (v / maxV) * plotH
-  const line = series.map((v, i) => `${px(i).toFixed(1)},${py(v).toFixed(1)}`).join(' ')
-  const baseY = (padT + plotH).toFixed(1)
-  const area = `${padL},${baseY} ${line} ${(padL + plotW).toFixed(1)},${baseY}`
-  const yCap = py(capMs).toFixed(1)
+  const seq = L.backoffSeq(steps.map(fmtMs).join(' → '), steps.length)
+  const low = fmtMs((total + capped) * (1 - jitter))
+  const high = fmtMs(upper + capped)
+  const points = steps.map((v, i) => [100 * (i + 1) / steps.length, 100 - 100 * v / capMs])
   return (
     <div className="dlr-vizBox">
-      <span className="dlr-groupTitle">{L.groupBackoff}</span>
-      <svg className="dlr-curve" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={L.groupBackoff}>
-        <line className="dlr-curveCap" x1={padL} y1={yCap} x2={padL + plotW} y2={yCap} />
-        <text className="dlr-curveAxis" x={2} y={Number(yCap) + 3}>{fmtMs(capMs)}</text>
-        <line className="dlr-curveCap" x1={padL} y1={padT + plotH} x2={padL + plotW} y2={padT + plotH} />
-        <text className="dlr-curveAxis" x={2} y={padT + plotH + 3}>0</text>
-        <polygon className="dlr-curveArea" points={area} />
-        <polyline className="dlr-curveLine" points={line} />
-        {series.map((v, i) => (
-          <circle className="dlr-curveDot" key={i} cx={px(i)} cy={py(v)} r={i === 0 ? 1.6 : 2.6} />
-        ))}
-        {steps.map((v, i) => (
-          <text className="dlr-curveAxis" key={'x' + i} x={px(i + 1)} y={H - 5} textAnchor="middle">
-            {i + 1}
-          </text>
-        ))}
-      </svg>
-      <span className="dlr-note">{L.backoffSeq(steps.map((v) => fmtMs(v)).join(' → '), steps.length)}</span>
-      <span className="dlr-note">{L.backoffBudget(fmtMs(total * (1 - jitter)), fmtMs(total * (1 + jitter)), steps.length)}</span>
-      <span className="dlr-note">{L.backoffHint(Math.round(jitter * 100))}</span>
+      <div className="dlr-chartHead">
+        <span className="dlr-groupTitle" title={L.backoffHint(Math.round(jitter * 100))}>
+          {L.groupBackoff}
+          {steps.length < rounds && <span className="dlr-preview">{L.previewCount(steps.length)}</span>}
+        </span>
+        <span className="dlr-budget">{L.backoffBudget(low === high ? low : low + ' – ' + high, rounds)}</span>
+      </div>
+      <div className="dlr-plot" role="img" aria-label={seq} title={seq}>
+        <div className="dlr-y">
+          <span>{fmtMs(capMs)}</span>
+          <span>{fmtMs(capMs / 2)}</span>
+          <span>0</span>
+        </div>
+        <svg className="dlr-graph">
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" overflow="visible">
+            <path d="M0 0H100 M0 50H100 M0 100H100" />
+            <polyline points={'0,100 ' + points.join(' ')} />
+          </svg>
+          {points.map(([x, y], i) => (
+            <g key={i}>
+              <title>{(i + 1) + ' · ' + fmtMs(steps[i])}</title>
+              <circle cx={x + '%'} cy={y + '%'} r="2.5" />
+              <text x={x + '%'} y="100%" dy="16">{i + 1}</text>
+            </g>
+          ))}
+        </svg>
+      </div>
     </div>
   )
 }
@@ -1104,54 +1090,63 @@ function OverridesEditor({ rows, disabled, onChange }) {
     // 保留一位小数：抖动按 % 显示时，0.5% 直接 Math.round 会显示成 1（与实际存储值不符）
     return String(scale === undefined ? raw : Math.round(raw * scale * 10) / 10)
   }
-  const input = (i, key, r, placeholder, width, scale) => (
-    <input
-      className={'dlr-input' + (width ? ' dlr-ovNum' : '')}
-      value={scale === undefined ? numText(r, key) : numValue(r, key, scale)}
-      placeholder={placeholder}
-      inputMode="numeric"
-      spellCheck={false}
-      disabled={disabled}
-      onChange={(e) => {
-        const text = e.target.value.trim()
-        if (text === '') return setField(i, key, OVERRIDE_INHERIT)
-        const parsed = Number(text)
-        if (!Number.isFinite(parsed)) return
-        setField(i, key, scale === undefined ? Math.max(0, Math.floor(parsed)) : Math.max(0, Math.min(1, parsed / scale)))
-      }}
-    />
+  const input = (i, key, r, label, scale) => (
+    <label>
+      {label}
+      <input
+        className="dlr-input"
+        value={scale === undefined ? numText(r, key) : numValue(r, key, scale)}
+        placeholder="—"
+        inputMode={scale ? 'decimal' : 'numeric'}
+        spellCheck={false}
+        disabled={disabled}
+        onChange={(e) => {
+          const text = e.target.value.trim()
+          if (text === '') return setField(i, key, OVERRIDE_INHERIT)
+          const parsed = Number(text)
+          if (!Number.isFinite(parsed)) return
+          setField(i, key, scale === undefined ? Math.max(0, Math.floor(parsed)) : Math.max(0, Math.min(1, parsed / scale)))
+        }}
+      />
+    </label>
   )
   return (
     <div className="dlr-ovBox">
       {rows.length === 0 && <span className="dlr-note">{L.overridesNone}</span>}
       {rows.map((r, i) => (
         <div className="dlr-ovRow" key={i}>
-          <input
-            className="dlr-input"
-            value={r.provider}
-            placeholder={L.overrideProviderPlaceholder}
-            spellCheck={false}
-            disabled={disabled}
-            onChange={(e) => setField(i, 'provider', e.target.value)}
-          />
-          <input
-            className="dlr-input"
-            value={r.model}
-            placeholder={L.overrideModelPlaceholder}
-            spellCheck={false}
-            disabled={disabled}
-            onChange={(e) => setField(i, 'model', e.target.value)}
-          />
-          {input(i, 'maxRetries', r, L.overrideShortRetries, true)}
-          {input(i, 'initialDelayMs', r, L.overrideShortInitial, true)}
-          {input(i, 'maxDelayMs', r, L.overrideShortMax, true)}
-          {input(i, 'jitterRatio', r, L.overrideShortJitter, true, 100)}
+          <label>
+            {L.providerLabel}
+            <input
+              className="dlr-input"
+              value={r.provider}
+              placeholder={L.overrideProviderPlaceholder}
+              spellCheck={false}
+              disabled={disabled}
+              onChange={(e) => setField(i, 'provider', e.target.value)}
+            />
+          </label>
+          <label>
+            {L.modelLabel}
+            <input
+              className="dlr-input"
+              value={r.model}
+              placeholder={L.overrideModelPlaceholder}
+              spellCheck={false}
+              disabled={disabled}
+              onChange={(e) => setField(i, 'model', e.target.value)}
+            />
+          </label>
+          {input(i, 'maxRetries', r, L.overrideShortRetries)}
+          {input(i, 'initialDelayMs', r, L.overrideShortInitial)}
+          {input(i, 'maxDelayMs', r, L.overrideShortMax)}
+          {input(i, 'jitterRatio', r, L.overrideShortJitter, 100)}
           <button type="button" className="dlr-ovDel" disabled={disabled} onClick={() => onChange(rows.filter((row, j) => j !== i))}>
             {L.overrideRemove}
           </button>
         </div>
       ))}
-      <div className="dlr-ovRow">
+      <div className="dlr-ovAdd">
         <button type="button" className="dlr-addBtn" disabled={disabled} onClick={() => onChange([...rows, blankOverride()])}>
           {L.overrideAdd}
         </button>
@@ -1255,7 +1250,7 @@ const StatsPanel = memo(function StatsPanel({ logPath, live, lang }) {
   return (
     <div className="dlr-block">
       <div className="dlr-blockHead">
-        <span className="dlr-groupTitle">{L.groupStats}</span>
+        <h3 className="dlr-groupTitle">{L.groupStats}</h3>
         <button type="button" className="dlr-miniBtn" onClick={() => void load()}>
           {state.status === 'loading' ? L.statsLoading : L.statsRefresh}
         </button>
@@ -1263,30 +1258,30 @@ const StatsPanel = memo(function StatsPanel({ logPath, live, lang }) {
       {state.status === 'stale' && <span className="dlr-fail">{L.statsStale}</span>}
       {state.status === 'error' && <span className="dlr-fail">{L.statsUnavailable(state.error)}</span>}
       {stats && (
-        <div className="dlr-statsGrid">
-          <div className="dlr-statCell">
-            <span className="dlr-statVal">{life ? life.retries : stats.retries}</span>
-            <span className="dlr-statLabel">{L.statsRetries}</span>
-            {life && <span className="dlr-statSub">{L.statsInProcess(stats.retries)}</span>}
-          </div>
-          <div className="dlr-statCell isInfo">
-            <span className="dlr-statVal">{life ? life.continues : stats.continues}</span>
-            <span className="dlr-statLabel">{L.statsContinues}</span>
-            {life && <span className="dlr-statSub">{L.statsInProcess(stats.continues)}</span>}
-          </div>
-          <div className="dlr-statCell isWarn">
-            <span className="dlr-statVal">{life ? life.capped : stats.capped}</span>
-            <span className="dlr-statLabel">{L.statsCapped}</span>
-            {life && <span className="dlr-statSub">{L.statsInProcess(stats.capped)}</span>}
-          </div>
-          <div className="dlr-statCell isMuted">
-            <span className="dlr-statVal">{life ? life.skipped : stats.skipped}</span>
-            <span className="dlr-statLabel">{L.statsSkipped}</span>
-            {life && <span className="dlr-statSub">{L.statsInProcess(stats.skipped)}</span>}
-          </div>
-        </div>
+        <table className="dlr-statsGrid" aria-label={L.groupStats}>
+          <thead>
+            <tr>
+              <th />
+              <th scope="col">{L.statsRetries}</th>
+              <th scope="col">{L.statsContinues}</th>
+              <th scope="col">{L.statsCapped}</th>
+              <th scope="col">{L.statsSkipped}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {life && (
+              <tr>
+                <th scope="row" title={L.statsLifetimeNote}>{L.statsTotal}</th>
+                <td>{life.retries}</td><td>{life.continues}</td><td>{life.capped}</td><td>{life.skipped}</td>
+              </tr>
+            )}
+            <tr>
+              <th scope="row">{L.statsInProcess}</th>
+              <td>{stats.retries}</td><td>{stats.continues}</td><td>{stats.capped}</td><td>{stats.skipped}</td>
+            </tr>
+          </tbody>
+        </table>
       )}
-      {stats && <span className="dlr-note">{L.statsLifetimeNote}</span>}
       {liveModels.length > 0 && (
         <div className="dlr-modelBox">
           <span className="dlr-note">{L.statsModels}</span>
@@ -1309,7 +1304,7 @@ const StatsPanel = memo(function StatsPanel({ logPath, live, lang }) {
             {codes.map(([key, count]) => (
               <span className="dlr-barRow" key={key}>
                 <span className="dlr-bar" style={{ width: pct(count, maxCode) }} aria-hidden="true" />
-                <code className="dlr-barKey">{key}</code>
+                <code className="dlr-barKey" title={key}>{key}</code>
                 <span className="dlr-barVal">{count}</span>
               </span>
             ))}
@@ -1337,8 +1332,8 @@ const StatsPanel = memo(function StatsPanel({ logPath, live, lang }) {
           {recent.map((entry, i) => (
             <span className="dlr-recentRow" key={i}>
               <span className="dlr-time">{fmtClock(entry.t)}</span>
-              <span className={'dlr-kind ' + entry.kind}>{kinds[entry.kind] || entry.kind}</span>
-              {entry.code ? <code className="dlr-mono">{entry.code}</code> : <span />}
+              <span className="dlr-kind">{kinds[entry.kind] || entry.kind}</span>
+              {entry.code ? <code className="dlr-mono" title={entry.code}>{entry.code}</code> : <span />}
               <span className="dlr-mono" title={entryTarget(entry)}>{entryTarget(entry)}</span>
               <span className="dlr-time">{typeof entry.delayMs === 'number' ? fmtMs(entry.delayMs) : ''}</span>
             </span>
@@ -1390,7 +1385,6 @@ function RetrySettingsRow({ useScope, scope, hostHome }) {
   const dirty = JSON.stringify(draft) !== currentKey
   // 与宿主 coerceConfig 的收尾夹取保持一致（src/index.ts: `if (cfg.initialDelayMs > cfg.maxDelayMs)`）：
   // 官方 localDelay 也以 maxDelayMs 封顶，所以初始退避大于最大退避时每档实际都等 maxDelayMs。
-  // 草稿里不镜像这一步的话，摘要行会写「退避 10000ms→5000ms」，与正下方的曲线/预算自相矛盾。
   const update = (field, v) => setDraft((d) => {
     const next = { ...d, [field]: v }
     if (next.initialDelayMs > next.maxDelayMs) next.initialDelayMs = next.maxDelayMs
@@ -1489,11 +1483,10 @@ function RetrySettingsRow({ useScope, scope, hostHome }) {
     }
     copyLogPath()
   }
-  const jPct = Math.round(draft.jitterRatio * 100) + '%'
-  const retryStatus = draft.enabled
-    ? L.statusOn(draft.maxRetries, draft.initialDelayMs, draft.maxDelayMs, jPct, draft.retryableCodes.length)
-    : L.statusOff
-  const status = retryStatus + ' · ' + (draft.autoContinue ? L.continueOn(draft.maxContinuations) : L.continueOff)
+  const retryDisabled = !writable || !draft.enabled
+  const retryStatus = draft.enabled ? L.statusOn(draft.maxRetries) : L.statusOff
+  const continuation = draft.autoContinue && draft.maxContinuations > 0 ? L.continueOn(draft.maxContinuations) : L.continueOff
+  const status = retryStatus + (detectLang() === 'zh' ? '，' : ', ') + continuation
 
   // ── 滚动流畅性（2026-10-04）────────────────────────────────────────────────
   // 症状：本分区高 ~1977px，DSH 设置面板的滚动容器（.VOzbGW_options，clientH 915 /
@@ -1602,22 +1595,13 @@ function RetrySettingsRow({ useScope, scope, hostHome }) {
       <div className="dlr-head">
         <div className="dlr-headTop">
           <div className="dlr-headText">
-            <div className="dlr-titleRow">
-              <span className="dlr-title">{L.title}</span>
-              <Badge on={draft.enabled} label={draft.enabled ? L.badgeOn : L.badgeOff} />
-            </div>
-            {/* 描述 + 状态都留在左列：左列三行（标题/描述/状态）与右列两排（开关/保存）等高，
-                不会在中间空出一行。 */}
-            <span className="dlr-desc">{L.desc}</span>
-            {/* 状态行固定两个槽位：左「配置摘要」可截断、右「保存状态」不换行。
-                保存失败时那串文字此前直接挤进右侧按钮行，会把顶栏顶高、按钮换行（用户实测）。
-                现在失败/已保存/未保存都只占这一行、且不影响任何尺寸。 */}
+            <h2 className="dlr-title"><RetryNavIcon size={20} />{L.title}</h2>
             <div className="dlr-statusRow">
               <span className="dlr-status" title={status}>{status}</span>
-              <span className="dlr-saveMsg">
+              <span className="dlr-saveMsg" role="status">
                 {dirty && saveState !== 'fail' && <span className="dlr-dirtyHint">{L.dirtyHint}</span>}
                 {saveState === 'fail' && <span className="dlr-fail" title={L.saveFailedHint}>{L.saveFailed}</span>}
-                {saveState === 'ok' && <span className="dlr-ok">{L.saved}</span>}
+                {!dirty && saveState === 'ok' && <span className="dlr-ok">{L.saved}</span>}
               </span>
             </div>
             {ready && !hostFresh && <span className="dlr-fail">{L.hostStale}</span>}
@@ -1653,31 +1637,33 @@ function RetrySettingsRow({ useScope, scope, hostHome }) {
       </div>
 
       <div className="dlr-body">
-        {/* ① 重试行为：次数/退避/抖动 + 退避曲线（曲线画的就是这几个字段，放同一块里） */}
-        <div className={'dlr-block' + (draft.enabled ? '' : ' dlr-disabled')}>
-          <div className="dlr-blockHead">
-            <span className="dlr-groupTitle">{L.groupBehavior}</span>
-          </div>
+        {/* ① 重试参数与等待时间 */}
+        <div role="group" aria-label={L.groupBehavior} className={'dlr-block dlr-behavior' + (draft.enabled ? '' : ' dlr-disabled')}>
           <div className="dlr-grid">
             <NumberField label={L.fieldRetries} hint={L.fieldRetriesHint} value={draft.maxRetries}
               min={0} step={1} suffix={L.suffixTimes}
-              disabled={!writable} dirty={draft.maxRetries !== current.maxRetries}
+              disabled={retryDisabled} dirty={draft.maxRetries !== current.maxRetries}
               onChange={(n) => update('maxRetries', n)} onEnter={save} />
             <NumberField label={L.fieldInitial} hint={L.fieldInitialHint} value={draft.initialDelayMs}
               min={1} step={100} suffix={L.suffixMs}
-              disabled={!writable} dirty={draft.initialDelayMs !== current.initialDelayMs}
+              disabled={retryDisabled} dirty={draft.initialDelayMs !== current.initialDelayMs}
               onChange={(n) => update('initialDelayMs', n)} onEnter={save} />
             <NumberField label={L.fieldMax} hint={L.fieldMaxHint} value={draft.maxDelayMs}
               min={1} step={500} suffix={L.suffixMs}
-              disabled={!writable} dirty={draft.maxDelayMs !== current.maxDelayMs}
+              disabled={retryDisabled} dirty={draft.maxDelayMs !== current.maxDelayMs}
               onChange={(n) => update('maxDelayMs', n)} onEnter={save} />
-            {/* 本字段是 0~1 的比例（见 hint）；原先带 "%" 后缀会把 0.1 显示成「0.1 %」，
-                而同屏状态行写的是「抖动 10%」——同一份数据两种读法。去掉后缀，输入框只放比例。 */}
+            {/* 输入值为 0~1，旁边标出对应的实际浮动范围。 */}
             <NumberField label={L.fieldJitter} hint={L.fieldJitterHint} value={draft.jitterRatio}
-              min={0} max={1} step={0.05} float
-              disabled={!writable} dirty={draft.jitterRatio !== current.jitterRatio}
+              min={0} max={1} step={0.05} float suffix={`±${Math.round(draft.jitterRatio * 100)}%`}
+              disabled={retryDisabled} dirty={draft.jitterRatio !== current.jitterRatio}
               onChange={(n) => update('jitterRatio', n)} onEnter={save} />
           </div>
+          <BackoffViz
+            maxRetries={draft.maxRetries}
+            initialDelayMs={draft.initialDelayMs}
+            maxDelayMs={draft.maxDelayMs}
+            jitterRatio={draft.jitterRatio}
+          />
           {/* 上游 Retry-After 建议。内核规则（dsh-llm-retry/lib/index.js:168-172，逐行读过）：
               建议 ≤ maxDelayMs → delayMs = 建议（按建议等）；建议 > maxDelayMs → mode=normal 直接
               return next()（放弃重试），mode=always 则退回本地退避。本插件因此做两件事：
@@ -1686,7 +1672,7 @@ function RetrySettingsRow({ useScope, scope, hostHome }) {
           <div className="dlr-switchRow">
             <Switch
               checked={draft.honorProviderRetryAfter}
-              disabled={!writable}
+              disabled={retryDisabled}
               label={L.honorRetryAfter}
               title={draft.honorProviderRetryAfter ? L.switchOn : L.switchOff}
               onClick={() => update('honorProviderRetryAfter', !draft.honorProviderRetryAfter)}
@@ -1696,50 +1682,47 @@ function RetrySettingsRow({ useScope, scope, hostHome }) {
               <span className="dlr-note">{L.honorRetryAfterHint}</span>
             </div>
           </div>
-          <div className={'dlr-grid' + (draft.honorProviderRetryAfter ? '' : ' dlr-disabled')}>
+          <div className={draft.honorProviderRetryAfter ? '' : 'dlr-disabled'}>
             <NumberField label={L.maxRetryAfter} hint={L.maxRetryAfterHint} value={draft.maxProviderRetryAfterMs}
               min={1000} step={1000} suffix={L.suffixMs}
-              disabled={!writable || !draft.honorProviderRetryAfter} dirty={draft.maxProviderRetryAfterMs !== current.maxProviderRetryAfterMs}
+              disabled={retryDisabled || !draft.honorProviderRetryAfter} dirty={draft.maxProviderRetryAfterMs !== current.maxProviderRetryAfterMs}
               onChange={(n) => update('maxProviderRetryAfterMs', n)} onEnter={save} />
           </div>
-          <BackoffViz
-            maxRetries={draft.maxRetries}
-            initialDelayMs={draft.initialDelayMs}
-            maxDelayMs={draft.maxDelayMs}
-            jitterRatio={draft.jitterRatio}
-          />
         </div>
 
         {/* ② 错误码：哪些错误值得重试 */}
         <div className={'dlr-block' + (draft.enabled ? '' : ' dlr-disabled')}>
           <div className="dlr-blockHead">
-            <span className="dlr-groupTitle">{L.groupCodes}</span>
+            <h3 className="dlr-groupTitle">{L.groupCodes}</h3>
+            <div className="dlr-chipMeta">
+              <span>{draft.retryableCodes.length ? L.codesCount(draft.retryableCodes.length) : L.codesNone}</span>
+              {draft.retryableCodes.length > 0 && (
+                <button type="button" className="dlr-chipClear" disabled={retryDisabled} onClick={() => update('retryableCodes', [])}>
+                  {L.codesClear}
+                </button>
+              )}
+            </div>
           </div>
           <div className="dlr-chipOuter">
+            <span className="dlr-chipHint">{L.fieldCodesHint}</span>
             <CodeChips
               selected={draft.retryableCodes}
-              disabled={!writable}
+              disabled={retryDisabled}
               onToggle={toggleCode}
-              onClear={() => update('retryableCodes', [])}
               onAdd={addCode}
+              addMsg={addMsg}
             />
-            {addMsg && (
-              <span className={'dlr-chipHint' + (addMsg.kind === 'bad' ? ' dlr-addWarn' : '')}>
-                {addMsg.kind === 'dup' ? L.codesAddDup(addMsg.code) : L.codesAddBad(addMsg.code)}
-              </span>
-            )}
-            <span className="dlr-chipHint">{L.fieldCodesHint}</span>
           </div>
         </div>
 
         {/* ③ 覆盖规则：按 provider/model 单独设策略 */}
         <div className={'dlr-block' + (draft.enabled ? '' : ' dlr-disabled')}>
           <div className="dlr-blockHead">
-            <span className="dlr-groupTitle">{L.groupOverrides}</span>
+            <h3 className="dlr-groupTitle">{L.groupOverrides}</h3>
           </div>
           <OverridesEditor
             rows={draft.overrides}
-            disabled={!writable}
+            disabled={retryDisabled}
             onChange={(rows) => update('overrides', rows)}
           />
         </div>
@@ -1748,7 +1731,7 @@ function RetrySettingsRow({ useScope, scope, hostHome }) {
             所以这里的开关不受上方 enabled 影响，也不随上方一起置灰。 */}
         <div className="dlr-block">
           <div className="dlr-blockHead">
-            <span className="dlr-groupTitle">{L.groupContinue}</span>
+            <h3 className="dlr-groupTitle">{L.groupContinue}</h3>
             <Switch
               checked={draft.autoContinue}
               disabled={!writable}
@@ -1759,7 +1742,7 @@ function RetrySettingsRow({ useScope, scope, hostHome }) {
           </div>
           <span className="dlr-note">{L.continueHint}</span>
           <div className={'dlr-blockBody' + (draft.autoContinue ? '' : ' dlr-disabled')}>
-            <div className="dlr-grid">
+            <div>
               <NumberField label={L.fieldMaxContinue} hint={L.fieldMaxContinueHint} value={draft.maxContinuations}
                 min={0} step={1} suffix={L.suffixTimes}
                 disabled={!writable || !draft.autoContinue} dirty={draft.maxContinuations !== current.maxContinuations}
@@ -1781,40 +1764,40 @@ function RetrySettingsRow({ useScope, scope, hostHome }) {
                 <span className="dlr-note">{L.continueOnErrorHint}</span>
               </div>
             </div>
-            <div className="dlr-cell">
-              <div className="dlr-cellHead">
-                <span className="dlr-cellLabel">{L.fieldPromptTemplate}</span>
+            <div className={'dlr-cell' + (draft.continuationPrompt === current.continuationPrompt ? '' : ' dirty')}>
+              <div className="dlr-promptHead">
+                <label className="dlr-cellLabel" htmlFor="dlr-prompt">{L.fieldPrompt}</label>
+                <select
+                  className="dlr-input"
+                  disabled={!writable || !draft.autoContinue}
+                  aria-label={L.fieldPromptTemplate}
+                  title={L.promptTemplateHint}
+                  value="__pick"
+                  onChange={(e) => {
+                    const picked = e.target.value
+                    const tpl = templatesOf(detectLang()).find((t) => t.id === picked)
+                    if (tpl) update('continuationPrompt', tpl.text)
+                    // 受控值恒为占位项：选同一个模板两次也要弹回去
+                    e.target.value = '__pick'
+                  }}
+                >
+                  <option value="__pick">{L.promptTemplatePick}</option>
+                  {templatesOf(detectLang()).map((tpl) => (
+                    <option key={tpl.id} value={tpl.id}>{tpl.label}</option>
+                  ))}
+                </select>
               </div>
-              <select
-                className="dlr-input"
+              <textarea
+                id="dlr-prompt"
+                className="dlr-textarea"
+                value={draft.continuationPrompt}
+                placeholder={L.fieldPromptPlaceholder}
+                title={L.fieldPromptHint}
                 disabled={!writable || !draft.autoContinue}
-                value="__pick"
-                onChange={(e) => {
-                  const picked = e.target.value
-                  const tpl = templatesOf(detectLang()).find((t) => t.id === picked)
-                  if (tpl) update('continuationPrompt', tpl.text)
-                  // 受控值恒为占位项：选同一个模板两次也要弹回去
-                  e.target.value = '__pick'
-                }}
-              >
-                <option value="__pick">{L.promptTemplatePick}</option>
-                {templatesOf(detectLang()).map((tpl) => (
-                  <option key={tpl.id} value={tpl.id}>{tpl.label}</option>
-                ))}
-              </select>
-              <span className="dlr-cellHint">{L.promptTemplateHint}</span>
+                onChange={(e) => update('continuationPrompt', e.target.value)}
+              />
+              <span className="dlr-cellHint">{promptStateLabel(L, draft.continuationPrompt)}</span>
             </div>
-            <PromptField
-              label={L.fieldPrompt}
-              hint={L.fieldPromptHint}
-              value={draft.continuationPrompt}
-              placeholder={L.fieldPromptPlaceholder}
-              disabled={!writable || !draft.autoContinue}
-              dirty={draft.continuationPrompt !== current.continuationPrompt}
-              onChange={(v) => update('continuationPrompt', v)}
-            />
-            <span className="dlr-note">{promptStateLabel(L, draft.continuationPrompt)}</span>
-            {draft.autoContinue && <span className="dlr-note">{L.continueLog}</span>}
           </div>
         </div>
 
@@ -1826,7 +1809,7 @@ function RetrySettingsRow({ useScope, scope, hostHome }) {
           宿主路径未到位时退化为复制路径。 */}
       <div className="dlr-block">
         <div className="dlr-blockHead">
-          <span className="dlr-groupTitle">{L.logTitle}</span>
+          <h3 className="dlr-groupTitle">{L.logTitle}</h3>
           <button type="button" className="dlr-miniBtn" onClick={openLog}>{L.logOpen}</button>
         </div>
         <code className="dlr-logPath">{logAbsolute() !== '' ? logAbsolute() : L.logFile}</code>
