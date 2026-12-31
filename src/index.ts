@@ -23,7 +23,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -146,6 +146,54 @@ function setDiagActive(active: boolean): void {
   }
 }
 
+/** 日志目录是否已确认存在：mkdir 只在首次做一次（失败后重置，下次重试）。 */
+let logDirReady = false
+function ensureLogDir(): void {
+  if (logDirReady) return
+  mkdirSync(LOG_DIR, { recursive: true })
+  logDirReady = true
+}
+
+/**
+ * 从文件尾部读最近 maxLines 行（不整文件读）。
+ * host.log 最多 256KB、events.jsonl 最多 512KB：只看尾部时省掉全量读 + split。
+ * 返回 undefined 表示文件读不了（调用方走兜底）。
+ */
+function readTailLines(file: string, maxLines: number): string[] | undefined {
+  let fd: number
+  try {
+    fd = openSync(file, 'r')
+  } catch {
+    return undefined
+  }
+  try {
+    const size = statSync(file).size
+    if (size === 0) return []
+    const chunkSize = 8192
+    let pos = size
+    let buf: Buffer = Buffer.alloc(0)
+    let lines: string[] = []
+    let partial = false
+    while (pos > 0) {
+      const len = Math.min(chunkSize, pos)
+      pos -= len
+      const chunk = Buffer.allocUnsafe(len)
+      readSync(fd, chunk, 0, len, pos)
+      buf = Buffer.concat([chunk, buf])
+      lines = buf.toString('utf8').split('\n')
+      partial = pos > 0
+      if (lines.length > maxLines + 1) break
+    }
+    if (partial) lines = lines.slice(1) // 首行可能从半个字符开始，丢掉
+    const out = lines.filter((l) => l !== '')
+    return out.length > maxLines ? out.slice(-maxLines) : out
+  } catch {
+    return undefined
+  } finally {
+    try { closeSync(fd) } catch { /* 已关 */ }
+  }
+}
+
 function diag(message: string): void {
   // 两个功能都关着时热路径不写盘（启用后会记一行说明，不会让日志看起来断档）
   if (!diagActive) {
@@ -162,7 +210,7 @@ function diag(message: string): void {
   diagLastMessage = message
   diagLastAt = now
   try {
-    mkdirSync(LOG_DIR, { recursive: true })
+    ensureLogDir()
     const line = `${new Date().toISOString()} ${note}${message}\n`
     const bytes = Buffer.byteLength(line)
     if (diagBytes < 0) {
@@ -180,6 +228,7 @@ function diag(message: string): void {
     appendFileSync(LOG_FILE, line)
     diagBytes += bytes
   } catch {
+    logDirReady = false
     /* 诊断失败静默 */
   }
 }
@@ -237,7 +286,7 @@ const pushStat = (entry: StatEntry): void => {
 /** 追加一条观测记录到 events.jsonl；写盘失败不影响功能本体。 */
 const appendEvent = (entry: StatEntry): void => {
   try {
-    mkdirSync(LOG_DIR, { recursive: true })
+    ensureLogDir()
     const line = `${JSON.stringify(entry)}\n`
     const bytes = Buffer.byteLength(line)
     if (eventsBytes < 0) {
@@ -255,6 +304,7 @@ const appendEvent = (entry: StatEntry): void => {
     appendFileSync(EVENTS_FILE, line)
     eventsBytes += bytes
   } catch {
+    logDirReady = false
     /* 观测落盘失败静默 */
   }
 }
@@ -283,26 +333,11 @@ const emptyLifetime = (): Lifetime => ({
   events: 0,
 })
 
-/** 按文件 size+mtime 缓存：面板点刷新不会重复解析同一个文件。 */
-let lifetimeCache: { key: string; value: Lifetime } | null = null
+/** 增量缓存：记录已解析到的字节偏移，新事件只解析新增部分（整文件 512KB 不再每次重读）。 */
+let lifetimeCache: { offset: number; value: Lifetime } | null = null
 
-/** 汇总 events.jsonl 的累计值。计数口径与内存版一致：byCode/byProvider 只统计重试条目。 */
-function readLifetime(): Lifetime {
-  let key = ''
-  try {
-    const s = statSync(EVENTS_FILE)
-    key = `${s.size}:${s.mtimeMs}`
-  } catch {
-    return emptyLifetime()
-  }
-  if (lifetimeCache !== null && lifetimeCache.key === key) return lifetimeCache.value
-  let text = ''
-  try {
-    text = readFileSync(EVENTS_FILE, 'utf8')
-  } catch {
-    return emptyLifetime()
-  }
-  const value = emptyLifetime()
+/** 把一批 JSONL 文本累加进 value（只统计完整行；不完整的尾巴由调用方决定偏移）。 */
+function accumulateLifetime(value: Lifetime, text: string): void {
   for (const line of text.split('\n')) {
     if (line === '') continue
     let entry: StatEntry
@@ -321,25 +356,56 @@ function readLifetime(): Lifetime {
     else if (entry.kind === 'cap') value.capped += 1
     else if (entry.kind === 'skip') value.skipped += 1
   }
-  lifetimeCache = { key, value }
-  return value
+}
+
+/** 汇总 events.jsonl 的累计值。计数口径与内存版一致：byCode/byProvider 只统计重试条目。 */
+function readLifetime(): Lifetime {
+  let size: number
+  try {
+    size = statSync(EVENTS_FILE).size
+  } catch {
+    lifetimeCache = null
+    return emptyLifetime()
+  }
+  // 文件被截断 / 重写（超过 512KB 后的整文件重写）⇒ 从零重算
+  if (lifetimeCache === null || size < lifetimeCache.offset) {
+    lifetimeCache = { offset: 0, value: emptyLifetime() }
+  }
+  if (size === lifetimeCache.offset) return lifetimeCache.value
+  let fd: number
+  try {
+    fd = openSync(EVENTS_FILE, 'r')
+  } catch {
+    return lifetimeCache.value
+  }
+  try {
+    const len = size - lifetimeCache.offset
+    const buf = Buffer.allocUnsafe(len)
+    const read = readSync(fd, buf, 0, len, lifetimeCache.offset)
+    if (read <= 0) return lifetimeCache.value
+    const text = buf.toString('utf8', 0, read)
+    const lastNl = text.lastIndexOf('\n')
+    if (lastNl < 0) return lifetimeCache.value // 还没有完整行（正在写）
+    const complete = text.slice(0, lastNl)
+    accumulateLifetime(lifetimeCache.value, complete)
+    lifetimeCache.offset += Buffer.byteLength(complete, 'utf8') + 1
+  } catch {
+    /* 读失败：保持旧偏移，下次重试 */
+  } finally {
+    try { closeSync(fd) } catch { /* 已关 */ }
+  }
+  return lifetimeCache.value
 }
 
 /** 读最近 limit 条观测记录（**跨进程**：含重启前的历史）；文件不可用时退回内存。 */
 function readRecentEvents(limit: number): StatEntry[] {
-  let text = ''
-  try {
-    text = readFileSync(EVENTS_FILE, 'utf8')
-  } catch {
-    return stats.recent.slice(-limit)
-  }
-  const lines = text.split('\n')
+  // 只从文件尾部读 limit+8 行（原实现每次 /stats 读整个 512KB 文件再 split）
+  const lines = readTailLines(EVENTS_FILE, limit + 8)
+  if (lines === undefined) return stats.recent.slice(-limit)
   const out: StatEntry[] = []
   for (let i = lines.length - 1; i >= 0 && out.length < limit; i -= 1) {
-    const line = lines[i]
-    if (line === '') continue
     try {
-      out.push(JSON.parse(line))
+      out.push(JSON.parse(lines[i]) as StatEntry)
     } catch {
       /* 截断的半行 / 损坏行：跳过 */
     }
@@ -1356,12 +1422,8 @@ export function apply(ctx: Context, config: Partial<Config> | undefined): void {
             const asked = raw === null || raw.trim() === '' ? 80 : Number(raw)
             const tail = Math.min(Math.max(Number.isFinite(asked) ? Math.trunc(asked) : 80, 1), 500)
             try {
-              const all = readFileSync(LOG_FILE, 'utf8').split('\n')
-              json(res, 200, {
-                path: LOG_FILE,
-                tail,
-                lines: all.slice(Math.max(0, all.length - 1 - tail), all.length - 1),
-              })
+              const lines = readTailLines(LOG_FILE, tail) ?? []
+              json(res, 200, { path: LOG_FILE, tail, lines })
             } catch (error) {
               json(res, 200, { path: LOG_FILE, tail: 0, lines: [], error: String(error) })
             }
